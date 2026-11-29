@@ -131,7 +131,7 @@ onUnmounted(() => document.removeEventListener('pointerdown', closeOnOutsideClic
             </button>
             <section v-show="activePanel === 'tasks'" id="task-panel" class="popover task-panel" aria-label="任务">
               <h2>任务</h2>
-              <p>任务服务尚未接入。</p>
+              <p>功能待接入</p>
             </section>
           </div>
 

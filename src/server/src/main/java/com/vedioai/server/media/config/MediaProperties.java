@@ -3,6 +3,7 @@ package com.vedioai.server.media.config;
 import java.time.Duration;
 import java.util.List;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
@@ -51,7 +52,15 @@ public class MediaProperties {
     private List<String> allowedAudioCodecs = List.of("aac");
 
     @NotBlank
+    private String storageType = "local";
+
+    @NotBlank
     private String storageRoot = "./runtime/media-store";
+
+    private boolean workerEnabled = true;
+
+    @Valid
+    private Minio minio = new Minio();
 
     public String getPolicyVersion() {
         return policyVersion;
@@ -141,11 +150,90 @@ public class MediaProperties {
         this.allowedAudioCodecs = allowedAudioCodecs;
     }
 
+    public String getStorageType() {
+        return storageType;
+    }
+
+    public void setStorageType(String storageType) {
+        this.storageType = storageType;
+    }
+
     public String getStorageRoot() {
         return storageRoot;
     }
 
     public void setStorageRoot(String storageRoot) {
         this.storageRoot = storageRoot;
+    }
+
+    public boolean isWorkerEnabled() {
+        return workerEnabled;
+    }
+
+    public void setWorkerEnabled(boolean workerEnabled) {
+        this.workerEnabled = workerEnabled;
+    }
+
+    public Minio getMinio() {
+        return minio;
+    }
+
+    public void setMinio(Minio minio) {
+        this.minio = minio;
+    }
+
+    public static class Minio {
+
+        @NotBlank
+        private String endpoint = "http://127.0.0.1:9000";
+
+        private String accessKey;
+
+        private String secretKey;
+
+        @NotBlank
+        private String bucket = "vedioai-media";
+
+        private boolean secure = false;
+
+        public String getEndpoint() {
+            return endpoint;
+        }
+
+        public void setEndpoint(String endpoint) {
+            this.endpoint = endpoint;
+        }
+
+        public String getAccessKey() {
+            return accessKey;
+        }
+
+        public void setAccessKey(String accessKey) {
+            this.accessKey = accessKey;
+        }
+
+        public String getSecretKey() {
+            return secretKey;
+        }
+
+        public void setSecretKey(String secretKey) {
+            this.secretKey = secretKey;
+        }
+
+        public String getBucket() {
+            return bucket;
+        }
+
+        public void setBucket(String bucket) {
+            this.bucket = bucket;
+        }
+
+        public boolean isSecure() {
+            return secure;
+        }
+
+        public void setSecure(boolean secure) {
+            this.secure = secure;
+        }
     }
 }

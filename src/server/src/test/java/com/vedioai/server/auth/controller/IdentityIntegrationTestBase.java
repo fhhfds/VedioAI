@@ -21,7 +21,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
         webEnvironment = WebEnvironment.RANDOM_PORT,
         properties = {
                 "vedioai.auth.mail.delivery-mode=local-catcher",
-                "vedioai.auth.mail.dispatcher-enabled=false"
+                "vedioai.auth.mail.dispatcher-enabled=false",
+                "vedioai.media.storage-type=local",
+                "vedioai.media.worker-enabled=false"
         })
 public abstract class IdentityIntegrationTestBase {
 

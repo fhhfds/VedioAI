@@ -1,4 +1,4 @@
-import { apiRequest } from './auth'
+import { apiRequest, fetchCsrf } from './auth'
 
 export type MediaStatus = 'PROBE_PENDING' | 'READY' | 'FAILED'
 export type MediaSort = 'CREATED_DESC' | 'NAME_ASC'
@@ -57,6 +57,48 @@ export interface MediaPage {
   total: number
 }
 
+export interface ReceivedPart {
+  partNo: number
+  sizeBytes: number
+  sha256: string
+}
+
+export interface UploadSession {
+  uploadId: string
+  status: string
+  sizeBytes: number
+  chunkSizeBytes: number
+  totalParts: number
+  maxConcurrentParts: number
+  expiresAt: string
+  receivedParts: ReceivedPart[]
+  result: { mediaId: string; jobId: string } | null
+}
+
+export interface CreateUploadInput {
+  filename: string
+  sizeBytes: number
+  contentType: string
+}
+
+export interface UploadCompletion {
+  uploadId: string
+  status: string
+  mediaId: string
+  jobId: string
+}
+
+export interface JobView {
+  jobId: string
+  mediaId: string
+  status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED'
+  stage: string
+  progressPercent: number | null
+  failureCode: string | null
+  failureMessage: string | null
+  updatedAt: string
+}
+
 export function fetchMediaPolicy(): Promise<MediaPolicy> {
   return apiRequest<MediaPolicy>('/api/media/policy')
 }
@@ -80,4 +122,72 @@ export function fetchMediaList(input: {
 
 export function fetchMediaDetail(mediaId: string): Promise<MediaDetail> {
   return apiRequest<MediaDetail>(`/api/media/${encodeURIComponent(mediaId)}`)
+}
+
+export async function createUploadSession(
+  input: CreateUploadInput,
+  idempotencyKey: string,
+): Promise<UploadSession> {
+  const csrf = await fetchCsrf()
+  return apiRequest<UploadSession>('/api/uploads', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Idempotency-Key': idempotencyKey,
+      [csrf.headerName]: csrf.token,
+    },
+    body: JSON.stringify(input),
+  })
+}
+
+export function fetchUploadSession(uploadId: string): Promise<UploadSession> {
+  return apiRequest<UploadSession>(`/api/uploads/${encodeURIComponent(uploadId)}`)
+}
+
+export async function putUploadPart(
+  uploadId: string,
+  partNo: number,
+  bytes: Blob,
+  sha256: string,
+): Promise<ReceivedPart> {
+  const csrf = await fetchCsrf()
+  return apiRequest<ReceivedPart>(
+    `/api/uploads/${encodeURIComponent(uploadId)}/parts/${partNo}`,
+    {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-Part-SHA256': sha256,
+        [csrf.headerName]: csrf.token,
+      },
+      body: bytes,
+    },
+  )
+}
+
+export async function cancelUploadSession(uploadId: string): Promise<void> {
+  const csrf = await fetchCsrf()
+  await apiRequest<void>(`/api/uploads/${encodeURIComponent(uploadId)}`, {
+    method: 'DELETE',
+    headers: {
+      [csrf.headerName]: csrf.token,
+    },
+  })
+}
+
+export async function completeUpload(uploadId: string): Promise<UploadCompletion> {
+  const csrf = await fetchCsrf()
+  return apiRequest<UploadCompletion>(
+    `/api/uploads/${encodeURIComponent(uploadId)}/complete`,
+    {
+      method: 'POST',
+      headers: {
+        [csrf.headerName]: csrf.token,
+      },
+    },
+  )
+}
+
+export function fetchJob(jobId: string): Promise<JobView> {
+  return apiRequest<JobView>(`/api/jobs/${encodeURIComponent(jobId)}`)
 }

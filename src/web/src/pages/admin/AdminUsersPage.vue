@@ -126,11 +126,7 @@ function formatTime(value: string) {
 <template>
   <section class="page" aria-labelledby="admin-users-heading">
     <header class="page-header admin-header">
-      <div>
-        <p class="eyebrow">ADMIN</p>
-        <h1 id="admin-users-heading">账号管理</h1>
-        <p class="lead">停用账号或调整固定角色会提升目标身份版本并撤销其全部会话。</p>
-      </div>
+      <h1 id="admin-users-heading">账号管理</h1>
       <label class="admin-filter">
         状态
         <select v-model="statusFilter" @change="changeFilter">
@@ -185,16 +181,12 @@ function formatTime(value: string) {
         <button type="button" :disabled="page >= totalPages || loading" @click="goPage(page + 1)">下一页</button>
       </nav>
     </div>
-
-    <p class="auth-hint">
-      管理写操作需要重新输入当前密码。后端同时校验 ADMIN 角色、目标版本、自改和最后管理员保护。
-    </p>
   </section>
 
   <ReauthDialog
     :open="reauthOpen"
     title="确认管理操作"
-    description="管理操作会撤销目标账号的全部会话，请先验证当前密码。"
+    description="请输入当前密码。"
     @close="reauthOpen = false"
     @success="runPendingAction"
   />

@@ -70,7 +70,7 @@ function close() {
       >
         <h2 id="reauth-title">{{ title || '确认当前密码' }}</h2>
         <p class="reauth-description">
-          {{ description || '该操作会撤销其他登录会话，请先验证当前密码。' }}
+          {{ description || '请输入当前密码。' }}
         </p>
         <form class="auth-form" @submit.prevent="submit">
           <PasswordField
