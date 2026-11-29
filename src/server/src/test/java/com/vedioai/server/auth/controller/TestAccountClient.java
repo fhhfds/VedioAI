@@ -6,6 +6,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -74,6 +75,58 @@ public final class TestAccountClient {
 
     public String cookie() {
         return cookie;
+    }
+
+    public String csrfToken() {
+        return csrf;
+    }
+
+    public Response postWithHeaders(
+            String path,
+            String body,
+            Map<String, String> extraHeaders) throws Exception {
+
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(base + path))
+                .timeout(Duration.ofSeconds(15))
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .header("Content-Type", "application/json");
+        if (cookie != null) {
+            builder.header("Cookie", cookie);
+        }
+        if (csrf != null) {
+            builder.header("X-CSRF-TOKEN", csrf);
+        }
+        extraHeaders.forEach(builder::header);
+
+        HttpResponse<String> response = client.send(
+                builder.build(), HttpResponse.BodyHandlers.ofString());
+        storeSessionCookie(response.headers().allValues("set-cookie"));
+        return new Response(response.statusCode(), response.body(),
+                response.headers().allValues("set-cookie"));
+    }
+
+    public Response putBytes(
+            String path,
+            byte[] body,
+            Map<String, String> extraHeaders) throws Exception {
+
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(base + path))
+                .timeout(Duration.ofSeconds(15))
+                .PUT(HttpRequest.BodyPublishers.ofByteArray(body))
+                .header("Content-Type", "application/octet-stream");
+        if (cookie != null) {
+            builder.header("Cookie", cookie);
+        }
+        if (csrf != null) {
+            builder.header("X-CSRF-TOKEN", csrf);
+        }
+        extraHeaders.forEach(builder::header);
+
+        HttpResponse<String> response = client.send(
+                builder.build(), HttpResponse.BodyHandlers.ofString());
+        storeSessionCookie(response.headers().allValues("set-cookie"));
+        return new Response(response.statusCode(), response.body(),
+                response.headers().allValues("set-cookie"));
     }
 
     public String base() {

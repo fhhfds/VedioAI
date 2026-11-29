@@ -12,6 +12,7 @@ import {
   type MediaStatus,
   type MediaSummary,
 } from '@/api/media'
+import UploadDialog from '@/components/media/UploadDialog.vue'
 
 const filters = ref<{
   q: string
@@ -26,6 +27,7 @@ const total = ref(0)
 const loading = ref(false)
 const errorMessage = ref('')
 const policy = ref<MediaPolicy | null>(null)
+const uploadOpen = ref(false)
 
 const selectedId = ref('')
 const detail = ref<MediaDetail | null>(null)
@@ -170,22 +172,13 @@ function formatDate(value: string) {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
 }
 
-function formatPolicyLimit() {
-  return policy.value ? formatBytes(policy.value.maxFileBytes) : '—'
-}
 </script>
 
 <template>
   <section class="page media-page">
     <header class="page-header media-header">
-      <div>
-        <p class="eyebrow">PRIVATE MEDIA</p>
-        <h1>素材库</h1>
-        <p class="lead">
-          只显示当前账号自己的素材。他人素材不可见，也不会通过 ID 泄露。
-        </p>
-      </div>
-      <button class="primary" type="button" disabled title="上传将在素材阶段 2 接入">
+      <h1>素材库</h1>
+      <button class="primary" type="button" :disabled="!policy" @click="uploadOpen = true">
         添加视频
       </button>
     </header>
@@ -223,11 +216,6 @@ function formatPolicyLimit() {
       </div>
     </section>
 
-    <p class="media-policy-hint">
-      单文件上限 {{ formatPolicyLimit() }}；当前策略 {{ policy?.policyVersion || '加载中' }}。
-      上传、播放和删除将在后续阶段接入。
-    </p>
-
     <section v-if="errorMessage" class="media-state media-error" role="alert">
       <h2>加载失败</h2>
       <p>{{ errorMessage }}</p>
@@ -235,15 +223,13 @@ function formatPolicyLimit() {
     </section>
 
     <section v-else-if="loading && items.length === 0" class="media-state" aria-live="polite">
-      <h2>正在加载素材</h2>
-      <p>正在读取当前账号的素材列表。</p>
+      <h2>加载中</h2>
     </section>
 
     <section v-else-if="items.length === 0" class="media-state media-empty">
       <h2>{{ hasFilters ? '没有符合条件的素材' : '还没有素材' }}</h2>
-      <p v-if="hasFilters">调整搜索或筛选条件后再试。</p>
-      <p v-else>上传功能将在素材阶段 2 接入；现在不会伪造演示素材。</p>
       <button v-if="hasFilters" class="primary" type="button" @click="clearFilters">清除筛选</button>
+      <button v-else class="primary" type="button" :disabled="!policy" @click="uploadOpen = true">添加视频</button>
     </section>
 
     <section v-else :class="['media-results', view]" aria-live="polite">
@@ -320,15 +306,18 @@ function formatPolicyLimit() {
 
         <section v-if="!detail.deletion.canDelete" class="media-blockers">
           <h3>暂不可删除</h3>
-          <p>该素材仍在处理中或存在引用：{{ detail.deletion.blockers.join(', ') || '处理中' }}</p>
+          <p>{{ detail.deletion.blockers.join(', ') || '处理中' }}</p>
         </section>
-
-        <p class="media-policy-hint">
-          播放将在素材阶段 4 接入；删除将在阶段 5 接入。当前详情只做真实查询。
-        </p>
       </template>
     </aside>
   </div>
+
+  <UploadDialog
+    :open="uploadOpen"
+    :policy="policy"
+    @close="uploadOpen = false"
+    @uploaded="load"
+  />
 </template>
 
 <style scoped>
@@ -409,12 +398,6 @@ function formatPolicyLimit() {
   font-weight: 650;
 }
 
-.media-policy-hint {
-  margin: 0;
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 1.6;
-}
 
 .media-state {
   padding: 42px 20px;

@@ -148,11 +148,6 @@
   letter-spacing: -0.04em;
 }
 
-.auth-preview {
-  margin: 0 0 18px;
-  color: var(--muted);
-  font-size: 13px;
-}
 
 .auth-form {
   display: grid;

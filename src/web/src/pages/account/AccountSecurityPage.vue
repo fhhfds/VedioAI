@@ -22,9 +22,6 @@ const router = useRouter()
 const user = computed(() =>
   auth.session.status === 'authenticated' ? auth.session.account.user : null,
 )
-const currentSession = computed(() =>
-  auth.session.status === 'authenticated' ? auth.session.account.session : null,
-)
 
 const profile = reactive({ nickname: '' })
 const profileNotice = ref('')
@@ -174,7 +171,6 @@ function formatTime(value: string) {
     <div class="account-grid">
       <section class="card">
         <h2>个人资料</h2>
-        <p v-if="user">只修改显示昵称；邮箱、角色和状态不能在这里修改。</p>
         <form class="account-form" @submit.prevent="saveProfile" @input="profileNotice = ''; profileError = ''">
           <div class="auth-field">
             <label for="profile-nickname">昵称</label>
@@ -185,7 +181,6 @@ function formatTime(value: string) {
               autocomplete="nickname"
               required
             >
-            <p class="auth-hint">当前版本 {{ user?.version ?? '—' }}；多人同时修改时后提交者会收到冲突提示。</p>
           </div>
           <button class="primary" type="submit" :disabled="savingProfile || !user">
             {{ savingProfile ? '保存中…' : '保存昵称' }}
@@ -197,7 +192,6 @@ function formatTime(value: string) {
 
       <section class="card">
         <h2>修改密码</h2>
-        <p>修改成功后，所有设备（包括当前设备）都需要重新登录。</p>
         <form class="account-form" @submit.prevent="submitPasswordChange" @input="passwordNotice = ''; passwordError = ''; passwordIssue = null">
           <PasswordField
             v-model="passwordForm.currentPassword"
@@ -234,10 +228,7 @@ function formatTime(value: string) {
 
     <section class="card">
       <div class="sessions-header">
-        <div>
-          <h2>登录设备</h2>
-          <p>只显示你自己的公开会话 ID，不会暴露框架 Session ID 或 Cookie。</p>
-        </div>
+        <h2>登录设备</h2>
         <button class="danger-button" type="button" @click="reauthOpen = true">退出全部设备</button>
       </div>
 
@@ -263,19 +254,13 @@ function formatTime(value: string) {
         </li>
       </ul>
 
-      <p class="auth-hint">
-        当前会话：{{ currentSession?.sessionId }}。退出全部设备需要重新输入当前密码。
-      </p>
-      <p v-if="user" class="auth-hint">
-        权限：{{ user.permissions.length }} 项，角色 {{ user.roles.join(' / ') }}。
-      </p>
-    </section>
+      </section>
   </section>
 
   <ReauthDialog
     :open="reauthOpen"
     title="退出全部设备"
-    description="这会提升身份版本并撤销所有设备，包括当前设备。请先验证当前密码。"
+    description="请输入当前密码。"
     @close="reauthOpen = false"
     @success="revokeEverywhere"
   />
