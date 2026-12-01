@@ -138,11 +138,24 @@ public class LocalFileStore implements FileStore {
     }
 
     @Override
-    public void delete(String objectKey) {
+    public InputStream openRange(String objectKey, long offset, long length) throws IOException {
+        InputStream input = Files.newInputStream(resolve(objectKey));
+        try {
+            input.skipNBytes(offset);
+            return input;
+        } catch (IOException exception) {
+            input.close();
+            throw exception;
+        }
+    }
+
+    @Override
+    public boolean delete(String objectKey) {
         try {
             Files.deleteIfExists(resolve(objectKey));
-        } catch (IOException ignored) {
-            // Cleanup is best-effort here; stage 5 will own reliable cleanup records.
+            return true;
+        } catch (IOException exception) {
+            return false;
         }
     }
 

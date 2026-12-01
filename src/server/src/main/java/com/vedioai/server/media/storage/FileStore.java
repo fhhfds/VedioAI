@@ -24,7 +24,9 @@ public interface FileStore {
      */
     String readableSource(String objectKey) throws IOException;
 
-    void delete(String objectKey);
+    InputStream openRange(String objectKey, long offset, long length) throws IOException;
+
+    boolean delete(String objectKey);
 
     String storageProfile();
 

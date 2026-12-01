@@ -132,14 +132,29 @@ public class MinioFileStore implements FileStore {
     }
 
     @Override
-    public void delete(String objectKey) {
+    public InputStream openRange(String objectKey, long offset, long length) throws IOException {
+        try {
+            return client.getObject(GetObjectArgs.builder()
+                    .bucket(bucket)
+                    .object(objectKey)
+                    .offset(offset)
+                    .length(length)
+                    .build());
+        } catch (Exception exception) {
+            throw new IOException("unable to open media range", exception);
+        }
+    }
+
+    @Override
+    public boolean delete(String objectKey) {
         try {
             client.removeObject(RemoveObjectArgs.builder()
                     .bucket(bucket)
                     .object(objectKey)
                     .build());
-        } catch (Exception ignored) {
-            // Cleanup is retried by the media cleanup stage.
+            return true;
+        } catch (Exception exception) {
+            return false;
         }
     }
 

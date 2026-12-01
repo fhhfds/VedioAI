@@ -108,6 +108,7 @@ public class SecurityConfig {
                                 "/api/auth/password/resets",
                                 "/api/auth/login",
                                 "/api/auth/logout",
+                                "/api/media/*/content",
                                 "/error")
                         .permitAll()
                         .requestMatchers("/api/admin/**")
