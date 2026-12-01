@@ -325,6 +325,34 @@ public class SessionGuardService {
         return updated == 1;
     }
 
+    /**
+     * Playback tickets do not carry a framework Session id, but they must still fail
+     * after logout, password reset or auth-version changes.
+     */
+    public void requireTicketSession(String ownerId, String sessionUid, long authVersion) {
+        Integer count = jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*)
+                FROM auth_session_guard g
+                JOIN auth_user u ON u.id = g.user_id
+                WHERE u.user_uid = ?
+                  AND g.session_uid = ?
+                  AND g.status = 'ACTIVE'
+                  AND g.auth_version = ?
+                  AND g.absolute_expires_at > UTC_TIMESTAMP(3)
+                  AND u.status = 'ACTIVE'
+                  AND u.auth_version = ?
+                """,
+                Integer.class,
+                ownerId,
+                sessionUid,
+                authVersion,
+                authVersion);
+        if (count == null || count != 1) {
+            throw new SessionGuardException("播放会话已失效");
+        }
+    }
+
     public boolean existsActiveByUid(long userId, String sessionUid) {
         Integer count = jdbcTemplate.queryForObject(
                 """

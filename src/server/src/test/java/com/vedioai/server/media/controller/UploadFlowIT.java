@@ -28,7 +28,8 @@ import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
                 "vedioai.media.chunk-size-bytes=4",
                 "vedioai.media.storage-root=target/test-media-store",
                 "vedioai.media.storage-type=local",
-                "vedioai.media.worker-enabled=false"
+                "vedioai.media.worker-enabled=false",
+                "vedioai.media.cleanup-enabled=false"
         })
 class UploadFlowIT extends IdentityIntegrationTestBase {
 

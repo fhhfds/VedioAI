@@ -88,6 +88,14 @@ export interface UploadCompletion {
   jobId: string
 }
 
+export interface PlaybackTicket {
+  mediaId: string
+  delivery: 'TICKET_PROXY'
+  url: string
+  expiresAt: string
+  supportsRange: boolean
+}
+
 export interface JobView {
   jobId: string
   mediaId: string
@@ -190,4 +198,21 @@ export async function completeUpload(uploadId: string): Promise<UploadCompletion
 
 export function fetchJob(jobId: string): Promise<JobView> {
   return apiRequest<JobView>(`/api/jobs/${encodeURIComponent(jobId)}`)
+}
+
+export function fetchPlaybackTicket(mediaId: string): Promise<PlaybackTicket> {
+  return apiRequest<PlaybackTicket>(`/api/media/${encodeURIComponent(mediaId)}/playback`)
+}
+
+export async function deleteMedia(mediaId: string, expectedVersion: number): Promise<void> {
+  const csrf = await fetchCsrf()
+  await apiRequest<void>(
+    `/api/media/${encodeURIComponent(mediaId)}?expectedVersion=${expectedVersion}`,
+    {
+      method: 'DELETE',
+      headers: {
+        [csrf.headerName]: csrf.token,
+      },
+    },
+  )
 }

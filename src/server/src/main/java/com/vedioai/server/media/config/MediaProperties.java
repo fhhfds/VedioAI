@@ -59,8 +59,13 @@ public class MediaProperties {
 
     private boolean workerEnabled = true;
 
+    private boolean cleanupEnabled = true;
+
     @Valid
     private Minio minio = new Minio();
+
+    @Valid
+    private Ticket ticket = new Ticket();
 
     public String getPolicyVersion() {
         return policyVersion;
@@ -174,12 +179,53 @@ public class MediaProperties {
         this.workerEnabled = workerEnabled;
     }
 
+    public boolean isCleanupEnabled() {
+        return cleanupEnabled;
+    }
+
+    public void setCleanupEnabled(boolean cleanupEnabled) {
+        this.cleanupEnabled = cleanupEnabled;
+    }
+
     public Minio getMinio() {
         return minio;
     }
 
     public void setMinio(Minio minio) {
         this.minio = minio;
+    }
+
+    public Ticket getTicket() {
+        return ticket;
+    }
+
+    public void setTicket(Ticket ticket) {
+        this.ticket = ticket;
+    }
+
+    public static class Ticket {
+
+        @NotBlank
+        private String keyId;
+
+        @NotBlank
+        private String keyBase64;
+
+        public String getKeyId() {
+            return keyId;
+        }
+
+        public void setKeyId(String keyId) {
+            this.keyId = keyId;
+        }
+
+        public String getKeyBase64() {
+            return keyBase64;
+        }
+
+        public void setKeyBase64(String keyBase64) {
+            this.keyBase64 = keyBase64;
+        }
     }
 
     public static class Minio {

@@ -3,9 +3,11 @@ import { computed, onMounted, ref, watch } from 'vue'
 
 import { AuthApiError } from '@/api/auth'
 import {
+  deleteMedia,
   fetchMediaDetail,
   fetchMediaList,
   fetchMediaPolicy,
+  fetchPlaybackTicket,
   type MediaDetail,
   type MediaPolicy,
   type MediaSort,
@@ -33,6 +35,12 @@ const selectedId = ref('')
 const detail = ref<MediaDetail | null>(null)
 const detailLoading = ref(false)
 const detailError = ref('')
+const playbackUrl = ref('')
+const playbackLoading = ref(false)
+const playbackError = ref('')
+const confirmingDelete = ref(false)
+const deleting = ref(false)
+const deleteError = ref('')
 
 let loadSequence = 0
 let detailSequence = 0
@@ -118,6 +126,11 @@ async function openDetail(item: MediaSummary) {
   detail.value = null
   detailError.value = ''
   detailLoading.value = true
+  playbackUrl.value = ''
+  playbackError.value = ''
+  playbackLoading.value = false
+  confirmingDelete.value = false
+  deleteError.value = ''
   const sequence = ++detailSequence
 
   try {
@@ -140,6 +153,51 @@ function closeDetail() {
   detail.value = null
   detailError.value = ''
   detailLoading.value = false
+  playbackUrl.value = ''
+  playbackError.value = ''
+  playbackLoading.value = false
+  confirmingDelete.value = false
+  deleteError.value = ''
+}
+
+async function deleteCurrent() {
+  if (!detail.value || deleting.value) return
+
+  deleting.value = true
+  deleteError.value = ''
+  try {
+    await deleteMedia(detail.value.mediaId, detail.value.version)
+    closeDetail()
+    await load()
+  } catch (error) {
+    deleteError.value = error instanceof AuthApiError
+      ? error.message
+      : '删除失败'
+  } finally {
+    deleting.value = false
+  }
+}
+
+async function startPlayback() {
+  if (!detail.value || playbackLoading.value) return
+
+  playbackLoading.value = true
+  playbackError.value = ''
+  try {
+    const ticket = await fetchPlaybackTicket(detail.value.mediaId)
+    playbackUrl.value = ticket.url
+  } catch (error) {
+    playbackError.value = error instanceof AuthApiError
+      ? error.message
+      : '播放失败'
+  } finally {
+    playbackLoading.value = false
+  }
+}
+
+function playbackFailed() {
+  playbackUrl.value = ''
+  playbackError.value = '播放失败'
 }
 
 function statusLabel(status: MediaStatus) {
@@ -298,6 +356,25 @@ function formatDate(value: string) {
           <div><dt>可删除</dt><dd>{{ detail.deletion.canDelete ? '是' : '否' }}</dd></div>
         </dl>
 
+        <section v-if="detail.status === 'READY'" class="media-playback">
+          <video
+            v-if="playbackUrl"
+            class="media-player"
+            :src="playbackUrl"
+            controls
+            playsinline
+            @error="playbackFailed"
+          ></video>
+          <button
+            v-else
+            class="primary"
+            type="button"
+            :disabled="playbackLoading"
+            @click="startPlayback"
+          >{{ playbackLoading ? '加载中…' : '播放' }}</button>
+          <p v-if="playbackError" class="auth-field-error" role="alert">{{ playbackError }}</p>
+        </section>
+
         <section v-if="detail.failure" class="media-failure" role="alert">
           <h3>处理失败</h3>
           <p>{{ detail.failure.message }}</p>
@@ -307,6 +384,22 @@ function formatDate(value: string) {
         <section v-if="!detail.deletion.canDelete" class="media-blockers">
           <h3>暂不可删除</h3>
           <p>{{ detail.deletion.blockers.join(', ') || '处理中' }}</p>
+        </section>
+
+        <section v-if="detail.allowedActions.includes('DELETE')" class="media-delete">
+          <template v-if="!confirmingDelete">
+            <button class="media-delete-button" type="button" @click="confirmingDelete = true">删除</button>
+          </template>
+          <template v-else>
+            <span>确定删除？</span>
+            <button class="media-delete-button" type="button" :disabled="deleting" @click="deleteCurrent">
+              {{ deleting ? '删除中…' : '确认删除' }}
+            </button>
+            <button class="media-cancel-button" type="button" :disabled="deleting" @click="confirmingDelete = false">
+              取消
+            </button>
+          </template>
+          <p v-if="deleteError" class="auth-field-error" role="alert">{{ deleteError }}</p>
         </section>
       </template>
     </aside>
@@ -615,6 +708,46 @@ function formatDate(value: string) {
 .media-facts dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+.media-playback {
+  display: grid;
+  gap: 8px;
+  margin: 14px 0;
+}
+
+.media-player {
+  width: 100%;
+  max-height: 300px;
+  border-radius: 10px;
+  background: #000;
+}
+
+.media-delete {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.media-delete-button,
+.media-cancel-button {
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  cursor: pointer;
+}
+
+.media-delete-button {
+  border-color: #e0b4ae;
+  color: var(--error);
+}
+
+.media-cancel-button {
+  color: var(--text);
 }
 
 .media-failure,

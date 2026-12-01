@@ -278,6 +278,7 @@ public class MediaIngestRepository {
                 WHERE id = ?
                 """,
                 job.uploadSessionId());
+        markPartsForCleanup(job.uploadSessionId());
         return true;
     }
 
@@ -344,6 +345,28 @@ public class MediaIngestRepository {
                     """,
                     assetId);
         }
+        markPartsForCleanup(job.uploadSessionId());
+    }
+
+    public void markPartsForCleanup(long sessionId) {
+        jdbcTemplate.update(
+                """
+                INSERT INTO cleanup_record (file_asset_id, reason, status, next_run_at)
+                SELECT fa.id, 'PARTS_CONSUMED', 'PENDING', UTC_TIMESTAMP(3)
+                FROM file_asset fa
+                JOIN upload_part up ON up.file_asset_id = fa.id
+                WHERE up.upload_session_id = ? AND fa.status = 'STORED'
+                ON DUPLICATE KEY UPDATE reason = reason
+                """,
+                sessionId);
+        jdbcTemplate.update(
+                """
+                UPDATE file_asset fa
+                JOIN upload_part up ON up.file_asset_id = fa.id
+                SET fa.status = 'DELETE_PENDING', fa.updated_at = UTC_TIMESTAMP(3)
+                WHERE up.upload_session_id = ? AND fa.status = 'STORED'
+                """,
+                sessionId);
     }
 
     public void orphanAsset(long assetId) {
