@@ -2,7 +2,12 @@
   <div class="auth-layout">
     <aside class="auth-brand">
       <RouterLink class="auth-wordmark" :to="{ name: 'media' }">
-        <span class="auth-brand-mark" aria-hidden="true"></span>
+        <span class="auth-brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+            <rect x="2.2" y="3.5" width="15.6" height="13" rx="2.4" stroke="currentColor" stroke-width="1.6" />
+            <path d="M8.5 7.2L13.2 10L8.5 12.8V7.2Z" fill="#e8a03e" />
+          </svg>
+        </span>
         VedioAI
       </RouterLink>
 
@@ -21,7 +26,12 @@
 
     <main class="auth-main">
       <RouterLink class="auth-wordmark auth-wordmark-mobile" :to="{ name: 'media' }">
-        <span class="auth-brand-mark" aria-hidden="true"></span>
+        <span class="auth-brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+            <rect x="2.2" y="3.5" width="15.6" height="13" rx="2.4" stroke="currentColor" stroke-width="1.6" />
+            <path d="M8.5 7.2L13.2 10L8.5 12.8V7.2Z" fill="#e8a03e" />
+          </svg>
+        </span>
         VedioAI
       </RouterLink>
       <section class="auth-panel" aria-labelledby="auth-heading">
