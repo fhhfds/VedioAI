@@ -102,114 +102,128 @@ onUnmounted(() => {
   display: grid;
   place-items: center;
   padding: 16px;
-  background: rgb(20 16 40 / 48%);
-  backdrop-filter: blur(3px);
+  background: var(--backdrop);
+  backdrop-filter: blur(4px);
 }
 
 .confirm-dialog {
   display: grid;
-  width: min(100%, 430px);
-  grid-template-columns: 44px minmax(0, 1fr);
+  width: min(100%, 420px);
+  grid-template-columns: 42px minmax(0, 1fr);
   gap: 14px;
-  padding: 22px;
-  border: 1px solid var(--line);
-  border-radius: 18px;
-  background: var(--panel);
-  box-shadow: 0 28px 72px rgb(20 16 40 / 26%);
+  padding: 20px;
+  border: 1px solid var(--line-strong);
+  border-radius: 16px;
+  background: var(--elevated);
+  box-shadow: var(--shadow-popover);
 }
 
 .confirm-icon {
   display: grid;
-  width: 44px;
-  height: 44px;
+  width: 42px;
+  height: 42px;
   place-items: center;
-  border-radius: 12px;
-  background: var(--accent-soft);
-  color: var(--accent);
+  border: 1px solid var(--amber-line);
+  border-radius: 11px;
+  background: var(--amber-soft);
+  color: var(--amber);
 }
 
 .confirm-icon.danger {
-  background: #fff1ef;
+  border-color: var(--error-line);
+  background: var(--error-soft);
   color: var(--error);
 }
 
 .confirm-body h2 {
-  margin: 2px 0 7px;
-  font-size: 19px;
+  margin: 2px 0 6px;
+  font-size: 16.5px;
+  font-weight: 620;
   letter-spacing: -0.02em;
 }
 
 .confirm-body p {
   margin: 0;
-  color: var(--muted);
-  font-size: 14px;
-  line-height: 1.65;
+  color: var(--text-secondary);
+  font-size: 13.5px;
+  line-height: 1.6;
   overflow-wrap: anywhere;
 }
 
 .confirm-body .confirm-error {
   margin-top: 8px;
   color: var(--error);
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 .confirm-actions {
   display: flex;
   grid-column: 1 / -1;
   justify-content: flex-end;
-  gap: 10px;
-  margin-top: 6px;
+  gap: 8px;
+  margin-top: 4px;
 }
 
 .confirm-cancel,
 .confirm-submit {
-  min-width: 82px;
-  padding: 9px 14px;
+  min-width: 78px;
+  height: 36px;
+  padding: 0 14px;
   border-radius: 9px;
   cursor: pointer;
   font: inherit;
-  font-weight: 650;
+  font-size: 13px;
+  font-weight: 600;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
 }
 
 .confirm-cancel {
   border: 1px solid var(--line);
-  background: var(--panel);
-  color: var(--text);
+  background: transparent;
+  color: var(--text-secondary);
 }
 
 .confirm-submit {
-  border: 1px solid var(--accent);
-  background: var(--accent);
-  color: #fff;
+  border: 1px solid transparent;
+  background: var(--cta-bg);
+  color: var(--cta-ink);
 }
 
 .confirm-submit.danger {
   border-color: var(--error);
   background: var(--error);
+  color: #fff;
 }
 
 .confirm-cancel:hover:not(:disabled) {
-  background: var(--bg);
+  border-color: var(--line-strong);
+  background: var(--hover);
+  color: var(--text);
 }
 
 .confirm-submit:hover:not(:disabled) {
-  filter: brightness(0.95);
+  filter: brightness(1.06);
+}
+
+.confirm-cancel:active:not(:disabled),
+.confirm-submit:active:not(:disabled) {
+  transform: scale(0.978);
 }
 
 .confirm-cancel:disabled,
 .confirm-submit:disabled {
   cursor: wait;
-  opacity: 0.65;
+  opacity: 0.55;
 }
 
 .confirm-enter-active,
 .confirm-leave-active {
-  transition: opacity 140ms ease;
+  transition: opacity 160ms ease;
 }
 
 .confirm-enter-active .confirm-dialog,
 .confirm-leave-active .confirm-dialog {
-  transition: transform 140ms ease, opacity 140ms ease;
+  transition: transform 200ms var(--ease-spring), opacity 160ms ease;
 }
 
 .confirm-enter-from,
@@ -220,7 +234,7 @@ onUnmounted(() => {
 .confirm-enter-from .confirm-dialog,
 .confirm-leave-to .confirm-dialog {
   opacity: 0;
-  transform: translateY(6px) scale(0.98);
+  transform: translateY(8px) scale(0.98);
 }
 
 @media (max-width: 480px) {
@@ -229,8 +243,8 @@ onUnmounted(() => {
   }
 
   .confirm-icon {
-    width: 40px;
-    height: 40px;
+    width: 38px;
+    height: 38px;
   }
 
   .confirm-actions {

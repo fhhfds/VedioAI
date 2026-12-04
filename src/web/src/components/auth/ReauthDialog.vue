@@ -101,42 +101,54 @@ function close() {
   display: grid;
   place-items: center;
   padding: 16px;
-  background: rgb(20 16 40 / 46%);
+  background: var(--backdrop);
+  backdrop-filter: blur(4px);
 }
 
 .reauth-dialog {
-  width: min(100%, 430px);
-  padding: 24px;
-  border: 1px solid var(--line);
+  width: min(100%, 420px);
+  padding: 22px;
+  border: 1px solid var(--line-strong);
   border-radius: 16px;
-  background: var(--panel);
-  box-shadow: 0 24px 64px rgb(20 16 40 / 28%);
+  background: var(--elevated);
+  box-shadow: var(--shadow-popover);
 }
 
 .reauth-dialog h2 {
-  margin: 0 0 8px;
-  font-size: 21px;
+  margin: 0 0 6px;
+  font-size: 18px;
+  font-weight: 620;
+  letter-spacing: -0.02em;
 }
 
 .reauth-description {
   margin: 0;
-  color: var(--muted);
-  font-size: 14px;
-  line-height: 1.65;
+  color: var(--text-secondary);
+  font-size: 13.5px;
+  line-height: 1.6;
 }
 
 .reauth-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 10px;
+  gap: 8px;
 }
 
 .reauth-secondary {
-  padding: 9px 14px;
+  height: 36px;
+  padding: 0 14px;
   border: 1px solid var(--line);
   border-radius: 9px;
-  background: var(--panel);
-  color: var(--text);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 560;
   cursor: pointer;
+}
+
+.reauth-secondary:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--hover);
+  color: var(--text);
 }
 </style>

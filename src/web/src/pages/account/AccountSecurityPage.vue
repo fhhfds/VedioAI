@@ -285,30 +285,36 @@ function formatTime(value: string) {
 
 .sessions-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
 }
 
 .sessions-header h2 {
-  margin-bottom: 6px;
+  margin: 0;
 }
 
 .danger-button {
   flex: 0 0 auto;
-  padding: 9px 14px;
-  border: 1px solid #e0b4ae;
+  height: 34px;
+  padding: 0 13px;
+  border: 1px solid var(--error-line);
   border-radius: 9px;
-  background: #fff5f3;
+  background: var(--error-soft);
   color: var(--error);
   cursor: pointer;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 580;
+}
+
+.danger-button:hover {
+  border-color: var(--error);
 }
 
 .session-list {
   display: grid;
   gap: 10px;
-  margin: 16px 0;
+  margin: 16px 0 0;
   padding: 0;
   list-style: none;
 }
@@ -321,7 +327,7 @@ function formatTime(value: string) {
   padding: 14px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: var(--bg);
+  background: var(--inset);
 }
 
 .session-main {
@@ -331,30 +337,38 @@ function formatTime(value: string) {
 .session-main p {
   margin: 4px 0;
   overflow-wrap: anywhere;
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 .session-main strong {
   margin-right: 8px;
+  font-size: 13.5px;
 }
 
 .session-current {
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 12px;
-  font-weight: 650;
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .session-revoke {
   flex: 0 0 auto;
-  padding: 7px 11px;
+  height: 32px;
+  padding: 0 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--panel);
   color: var(--error);
+  font-size: 12.5px;
   cursor: pointer;
+}
+
+.session-revoke:hover {
+  border-color: var(--error-line);
+  background: var(--error-soft);
 }
 
 @media (max-width: 620px) {

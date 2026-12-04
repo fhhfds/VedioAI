@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 
 import { AuthApiError } from '@/api/auth'
 import {
@@ -13,6 +13,7 @@ import {
   type MediaPolicy,
   type UploadSession,
 } from '@/api/media'
+import { useTasksStore } from '@/stores/tasks'
 
 const props = defineProps<{
   open: boolean
@@ -23,6 +24,8 @@ const emit = defineEmits<{ close: []; uploaded: [] }>()
 
 type Status = 'idle' | 'creating' | 'uploading' | 'paused' | 'processing' | 'done' | 'error'
 
+const tasksStore = useTasksStore()
+
 const file = ref<File | null>(null)
 const session = ref<UploadSession | null>(null)
 const idempotencyKey = ref('')
@@ -30,6 +33,7 @@ const status = ref<Status>('idle')
 const progress = ref(0)
 const errorMessage = ref('')
 const job = ref<JobView | null>(null)
+const dragging = ref(false)
 
 let paused = false
 let cancelled = false
@@ -38,10 +42,50 @@ const busy = computed(() => status.value === 'creating' || status.value === 'upl
 const receivedCount = computed(() => session.value?.receivedParts.length ?? 0)
 const totalParts = computed(() => session.value?.totalParts ?? 0)
 
-function chooseFile(event: Event) {
-  const input = event.target as HTMLInputElement
-  const selected = input.files?.[0]
-  if (!selected) return
+const chunkBlocks = computed(() => {
+  const total = totalParts.value
+  if (total <= 0) return []
+  const slots = Math.min(total, 24)
+  const receivedRatio = receivedCount.value / total
+  const doneSlots = Math.floor(receivedRatio * slots)
+  return Array.from({ length: slots }, (_, idx) => {
+    if (idx < doneSlots) return 'done'
+    if (idx === doneSlots && status.value === 'uploading') return 'active'
+    return 'pending'
+  })
+})
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && props.open && !busy.value) {
+    close()
+  }
+}
+
+watch(() => props.open, (open) => {
+  if (open) {
+    document.addEventListener('keydown', onKeydown)
+  } else {
+    document.removeEventListener('keydown', onKeydown)
+  }
+})
+
+onUnmounted(() => {
+  document.removeEventListener('keydown', onKeydown)
+})
+
+function syncTask(stage: string, taskStatus: 'running' | 'paused' | 'done' | 'error', pct: number | null) {
+  if (!file.value || !idempotencyKey.value) return
+  tasksStore.upsertTask({
+    id: idempotencyKey.value,
+    name: file.value.name,
+    stage,
+    progress: pct,
+    status: taskStatus,
+  })
+}
+
+function applySelectedFile(selected: File | undefined) {
+  if (!selected || busy.value) return
 
   errorMessage.value = ''
   const extension = selected.name.split('.').pop()?.toLowerCase() ?? ''
@@ -63,6 +107,17 @@ function chooseFile(event: Event) {
   progress.value = 0
 }
 
+function chooseFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  applySelectedFile(input.files?.[0])
+}
+
+function onDrop(event: DragEvent) {
+  dragging.value = false
+  if (busy.value) return
+  applySelectedFile(event.dataTransfer?.files?.[0])
+}
+
 async function start() {
   if (!file.value || !props.policy || status.value === 'uploading') return
 
@@ -70,6 +125,7 @@ async function start() {
   cancelled = false
   errorMessage.value = ''
   status.value = 'creating'
+  syncTask('创建上传会话', 'running', 0)
 
   try {
     let current = session.value
@@ -87,6 +143,7 @@ async function start() {
     session.value = current
     if (paused) {
       status.value = 'paused'
+      syncTask('已暂停上传', 'paused', progress.value)
       return
     }
 
@@ -96,11 +153,14 @@ async function start() {
 
     const received = new Set(current.receivedParts.map((part) => part.partNo))
     progress.value = Math.round((received.size / current.totalParts) * 100)
+    syncTask(`上传分片 ${received.size} / ${current.totalParts}`, 'running', progress.value)
+
     // shortcut: parts upload sequentially; add bounded concurrency when large files become common.
     for (let partNo = 0; partNo < current.totalParts; partNo += 1) {
       if (cancelled) return
       if (paused) {
         status.value = 'paused'
+        syncTask(`已暂停 · ${received.size} / ${current.totalParts} 分片`, 'paused', progress.value)
         return
       }
       if (received.has(partNo)) continue
@@ -114,10 +174,12 @@ async function start() {
       current.receivedParts = [...current.receivedParts, receipt]
       session.value = { ...current, receivedParts: [...current.receivedParts] }
       progress.value = Math.round((received.size / current.totalParts) * 100)
+      syncTask(`上传分片 ${received.size} / ${current.totalParts}`, 'running', progress.value)
     }
 
     progress.value = 100
     status.value = 'processing'
+    syncTask('正在探测媒体信息', 'running', null)
     const completion = await completeUpload(current.uploadId)
     await pollJob(completion.jobId)
   } catch (error) {
@@ -125,6 +187,7 @@ async function start() {
     errorMessage.value = error instanceof AuthApiError || error instanceof Error
       ? error.message
       : '上传失败，请稍后重试。'
+    syncTask(errorMessage.value, 'error', progress.value)
   }
 }
 
@@ -134,24 +197,29 @@ async function pollJob(jobId: string) {
     job.value = current
     if (current.status === 'SUCCEEDED') {
       status.value = 'done'
+      syncTask('媒体探测完成', 'done', 100)
       emit('uploaded')
       return
     }
     if (current.status === 'FAILED') {
       status.value = 'error'
       errorMessage.value = current.failureMessage || '视频处理失败'
+      syncTask(errorMessage.value, 'error', current.progressPercent)
       return
     }
+    syncTask(current.stage || '正在探测媒体信息', 'running', current.progressPercent)
     await sleep(2000)
   }
   status.value = 'error'
   errorMessage.value = '处理超时，请稍后在素材库查看'
+  syncTask(errorMessage.value, 'error', null)
 }
 
 function pause() {
   if (!busy.value) return
   paused = true
   status.value = 'paused'
+  syncTask('正在暂停…', 'paused', progress.value)
 }
 
 function cancel() {
@@ -162,6 +230,9 @@ function cancel() {
 
 async function cancelAndClose() {
   const current = session.value
+  if (idempotencyKey.value) {
+    tasksStore.removeTask(idempotencyKey.value)
+  }
   if (current && (current.status === 'CREATED' || current.status === 'UPLOADING')) {
     try {
       await cancelUploadSession(current.uploadId)
@@ -175,6 +246,7 @@ async function cancelAndClose() {
 
 function close() {
   if (busy.value) return
+  if (status.value === 'done') reset()
   emit('close')
 }
 
@@ -186,6 +258,7 @@ function reset() {
   status.value = 'idle'
   progress.value = 0
   errorMessage.value = ''
+  dragging.value = false
   paused = false
   cancelled = false
 }
@@ -193,7 +266,6 @@ function reset() {
 function sleep(milliseconds: number) {
   return new Promise((resolve) => window.setTimeout(resolve, milliseconds))
 }
-
 
 async function sha256Hex(data: ArrayBuffer) {
   const digest = await crypto.subtle.digest('SHA-256', data)
@@ -204,66 +276,105 @@ async function sha256Hex(data: ArrayBuffer) {
 
 function formatBytes(value: number) {
   if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
-  return `${(value / 1024 / 1024).toFixed(1)} MB`
+  if (value < 1024 * 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MB`
+  return `${(value / 1024 / 1024 / 1024).toFixed(2)} GB`
 }
 </script>
 
 <template>
   <Teleport to="body">
-    <div v-if="open" class="upload-backdrop" @click.self="close">
-      <section class="upload-dialog" role="dialog" aria-modal="true" aria-labelledby="upload-title">
-        <header class="upload-header">
-          <h2 id="upload-title">添加视频</h2>
-          <button class="upload-close" type="button" :disabled="busy" aria-label="关闭" @click="close">关闭</button>
-        </header>
+    <Transition name="upload-modal">
+      <div v-if="open" class="upload-backdrop" @click.self="close">
+        <section class="upload-dialog" role="dialog" aria-modal="true" aria-labelledby="upload-title">
+          <header class="upload-header">
+            <h2 id="upload-title">添加视频</h2>
+            <button class="btn-ghost upload-close" type="button" :disabled="busy" aria-label="关闭" @click="close">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
+            </button>
+          </header>
 
-        <label class="upload-picker">
-          <span>{{ file ? file.name : '选择 MP4 视频' }}</span>
-          <input
-            type="file"
-            accept=".mp4,video/mp4"
-            :disabled="busy"
-            @change="chooseFile"
+          <label
+            class="upload-picker"
+            :class="{ dragging, selected: Boolean(file), disabled: busy }"
+            @dragover.prevent="dragging = !busy"
+            @dragleave.prevent="dragging = false"
+            @drop.prevent="onDrop"
           >
-        </label>
-        <p v-if="file" class="auth-hint">
-          {{ formatBytes(file.size) }}
-        </p>
+            <span class="picker-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="17 8 12 3 7 8" />
+                <line x1="12" y1="3" x2="12" y2="15" />
+              </svg>
+            </span>
+            <span class="picker-name">{{ file ? file.name : '拖拽或点击选择视频文件' }}</span>
+            <span class="picker-meta mono">
+              <template v-if="file">{{ formatBytes(file.size) }}</template>
+              <template v-else-if="policy">
+                最大 {{ formatBytes(policy.maxFileBytes) }} · {{ policy.allowedExtensions.map((e) => e.toUpperCase()).join(' / ') }}
+              </template>
+              <template v-else>MP4</template>
+            </span>
+            <input
+              type="file"
+              :accept="policy ? policy.allowedExtensions.map((e) => `.${e}`).join(',') : '.mp4,video/mp4'"
+              :disabled="busy"
+              @change="chooseFile"
+            >
+          </label>
 
-        <div v-if="session" class="upload-progress" aria-live="polite">
-          <div class="upload-progress-track">
-            <span :style="{ width: `${progress}%` }"></span>
+          <div v-if="session" class="upload-progress" aria-live="polite">
+            <div class="progress-head">
+              <span>
+                {{
+                  status === 'processing'
+                    ? (job?.stage || '正在探测媒体信息…')
+                    : status === 'done'
+                      ? '处理完成'
+                      : status === 'paused'
+                        ? '已暂停'
+                        : '正在上传分片…'
+                }}
+              </span>
+              <span class="mono progress-pct">{{ progress }}%</span>
+            </div>
+
+            <div class="chunk-strip" :style="{ gridTemplateColumns: `repeat(${chunkBlocks.length}, minmax(0, 1fr))` }">
+              <span v-for="(block, idx) in chunkBlocks" :key="idx" :class="['chunk-block', block]"></span>
+            </div>
+
+            <div class="progress-foot mono">
+              <span>已确认 {{ receivedCount }} / {{ totalParts }} 分片</span>
+            </div>
           </div>
-          <p class="auth-hint">
-            已确认 {{ receivedCount }} / {{ totalParts }} 片 · {{ progress }}%
-          </p>
-        </div>
 
-        <p v-if="errorMessage" class="auth-message auth-field-error" role="alert">{{ errorMessage }}</p>
-        <p v-if="status === 'processing'" class="auth-message" role="status">处理中</p>
-        <p v-if="status === 'done'" class="auth-message" role="status">处理完成</p>
+          <p v-if="errorMessage" class="auth-message auth-field-error" role="alert">{{ errorMessage }}</p>
+          <p v-else-if="status === 'done'" class="upload-done" role="status">上传并处理完成</p>
 
-        <div class="upload-actions">
-          <button
-            v-if="status === 'idle' || status === 'error'"
-            class="primary"
-            type="button"
-            :disabled="!file || !policy"
-            @click="start"
-          >开始上传</button>
-          <button v-else-if="status === 'paused'" class="primary" type="button" @click="start">继续上传</button>
-          <button v-else-if="busy" class="upload-secondary" type="button" @click="pause">暂停</button>
-          <button
-            v-if="session && status !== 'processing' && status !== 'done'"
-            class="upload-cancel"
-            type="button"
-            :disabled="status === 'creating'"
-            @click="cancel"
-          >取消上传</button>
-          <button v-if="status === 'done'" class="upload-secondary" type="button" @click="close">完成</button>
-        </div>
-      </section>
-    </div>
+          <div class="upload-actions">
+            <button v-if="busy" class="btn-ghost" type="button" @click="pause">暂停</button>
+            <button
+              v-if="session && status !== 'processing' && status !== 'done'"
+              class="btn-danger"
+              type="button"
+              :disabled="status === 'creating'"
+              @click="cancel"
+            >取消上传</button>
+            <button
+              v-if="status === 'idle' || status === 'error'"
+              class="primary"
+              type="button"
+              :disabled="!file || !policy"
+              @click="start"
+            >开始上传</button>
+            <button v-else-if="status === 'paused'" class="primary" type="button" @click="start">继续上传</button>
+            <button v-else-if="status === 'done'" class="primary" type="button" @click="close">完成</button>
+          </div>
+        </section>
+      </div>
+    </Transition>
   </Teleport>
 </template>
 
@@ -275,91 +386,179 @@ function formatBytes(value: number) {
   display: grid;
   place-items: center;
   padding: 16px;
-  background: rgb(20 16 40 / 44%);
+  background: var(--backdrop);
+  backdrop-filter: blur(4px);
 }
 
 .upload-dialog {
-  width: min(100%, 520px);
-  padding: 22px;
-  border: 1px solid var(--line);
+  display: grid;
+  gap: 16px;
+  width: min(100%, 490px);
+  padding: 20px;
+  border: 1px solid var(--line-strong);
   border-radius: 16px;
-  background: var(--panel);
-  box-shadow: 0 24px 64px rgb(20 16 40 / 26%);
+  background: var(--elevated);
+  box-shadow: var(--shadow-popover);
 }
 
 .upload-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  margin-bottom: 12px;
+  gap: 12px;
 }
 
 .upload-header h2 {
   margin: 0;
+  font-size: 16.5px;
+  font-weight: 620;
+  letter-spacing: -0.02em;
 }
 
-.upload-close,
-.upload-secondary,
-.upload-cancel {
-  padding: 7px 11px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--panel);
-  color: var(--text);
-  cursor: pointer;
-}
-
-.upload-close:disabled {
-  cursor: wait;
-  opacity: 0.5;
+.upload-close {
+  width: 32px;
+  min-height: 32px;
+  padding: 0;
 }
 
 .upload-picker {
-  display: block;
-  margin: 16px 0 8px;
-  padding: 22px;
-  border: 1px dashed #b8aaf5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 26px 20px;
+  border: 1px dashed var(--line-strong);
   border-radius: 12px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  cursor: pointer;
-  font-weight: 650;
+  background: var(--inset);
   text-align: center;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.upload-picker:hover:not(.disabled),
+.upload-picker.dragging,
+.upload-picker.selected {
+  border-color: var(--amber-line);
+}
+
+.upload-picker.disabled {
+  cursor: default;
+  opacity: 0.72;
 }
 
 .upload-picker input {
   display: none;
 }
 
-.upload-progress {
-  margin: 14px 0;
+.picker-icon {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--amber);
 }
 
-.upload-progress-track {
-  height: 8px;
+.picker-name {
+  max-width: 100%;
   overflow: hidden;
-  border-radius: 999px;
-  background: var(--bg);
+  font-size: 13.5px;
+  font-weight: 560;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.upload-progress-track span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--accent);
-  transition: width 160ms ease;
+.picker-meta {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.upload-progress {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--panel);
+}
+
+.progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 550;
+}
+
+.progress-pct {
+  color: var(--amber);
+  font-weight: 620;
+}
+
+.chunk-strip {
+  display: grid;
+  gap: 4px;
+}
+
+.chunk-block {
+  height: 8px;
+  border-radius: 3px;
+  background: var(--inset);
+  transition: background-color 150ms ease;
+}
+
+.chunk-block.done {
+  background: var(--ok);
+}
+
+.chunk-block.active {
+  background: var(--amber);
+  animation: studioPulse 1.2s ease-in-out infinite;
+}
+
+.progress-foot {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.upload-done {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--ok-line);
+  border-radius: 9px;
+  background: var(--ok-soft);
+  color: var(--ok);
+  font-size: 13px;
+  font-weight: 560;
 }
 
 .upload-actions {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 9px;
-  margin-top: 16px;
+  gap: 8px;
 }
 
-.upload-cancel {
-  color: var(--error);
+.upload-modal-enter-active,
+.upload-modal-leave-active {
+  transition: opacity 180ms ease;
+}
+
+.upload-modal-enter-active .upload-dialog,
+.upload-modal-leave-active .upload-dialog {
+  transition: transform 220ms var(--ease-spring), opacity 180ms ease;
+}
+
+.upload-modal-enter-from,
+.upload-modal-leave-to {
+  opacity: 0;
+}
+
+.upload-modal-enter-from .upload-dialog,
+.upload-modal-leave-to .upload-dialog {
+  opacity: 0;
+  transform: translateY(8px) scale(0.98);
 }
 </style>

@@ -1,11 +1,831 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+
+import { AuthApiError } from '@/api/auth'
+import { fetchMediaList, fetchPlaybackTicket, type MediaSummary } from '@/api/media'
+
+interface HighlightMarker {
+  id: string
+  startSec: number
+  endSec: number
+  title: string
+  status: 'accepted' | 'pending' | 'rejected'
+}
+
+const route = useRoute()
+
+const mediaList = ref<MediaSummary[]>([])
+const loadingList = ref(false)
+const listError = ref('')
+const selectedMediaId = ref('')
+
+const playbackUrl = ref('')
+const playbackLoading = ref(false)
+const playbackError = ref('')
+const videoRef = ref<HTMLVideoElement | null>(null)
+const playing = ref(false)
+const currentTime = ref(0)
+const duration = ref(0)
+
+const markers = ref<HighlightMarker[]>([])
+const notice = ref('')
+
+const selectedMedia = computed(() =>
+  mediaList.value.find((item) => item.mediaId === selectedMediaId.value) ?? null,
+)
+const effectiveDuration = computed(() => {
+  if (duration.value > 0) return duration.value
+  const ms = selectedMedia.value?.durationMs
+  return ms && ms > 0 ? ms / 1000 : 0
+})
+const progressPercent = computed(() =>
+  effectiveDuration.value > 0
+    ? Math.min(100, Math.max(0, (currentTime.value / effectiveDuration.value) * 100))
+    : 0,
+)
+const acceptedCount = computed(() =>
+  markers.value.filter((item) => item.status === 'accepted').length,
+)
+const activeMarker = computed(() =>
+  markers.value.find(
+    (item) => item.status !== 'rejected' && currentTime.value >= item.startSec && currentTime.value <= item.endSec,
+  ) ?? null,
+)
+
+const rulerTicks = computed(() => {
+  const total = effectiveDuration.value
+  if (total <= 0) return ['00:00', '00:00', '00:00', '00:00', '00:00']
+  return [0, 0.25, 0.5, 0.75, 1].map((ratio) => formatClock(total * ratio))
+})
+
+const waveformBars = Array.from({ length: 84 }, (_, idx) => {
+  const energy = Math.sin(idx * 0.29) * 0.34 + Math.cos(idx * 0.73) * 0.24 + 0.48
+  return Math.max(14, Math.min(96, Math.round(energy * 100)))
+})
+
+let ticketSequence = 0
+
+async function loadMedia() {
+  loadingList.value = true
+  listError.value = ''
+  try {
+    const page = await fetchMediaList({
+      status: 'READY',
+      page: 1,
+      pageSize: 50,
+      sort: 'CREATED_DESC',
+    })
+    mediaList.value = page.items
+    const queryId = typeof route.query.mediaId === 'string' ? route.query.mediaId : ''
+    if (queryId && page.items.some((item) => item.mediaId === queryId)) {
+      selectedMediaId.value = queryId
+    } else if (page.items[0]) {
+      selectedMediaId.value = page.items[0].mediaId
+    }
+  } catch (error) {
+    listError.value = error instanceof AuthApiError ? error.message : '无法加载可用素材。'
+  } finally {
+    loadingList.value = false
+  }
+}
+
+async function loadTicket(mediaId: string) {
+  const seq = ++ticketSequence
+  playbackUrl.value = ''
+  playbackError.value = ''
+  playing.value = false
+  currentTime.value = 0
+  duration.value = 0
+  markers.value = []
+  notice.value = ''
+  if (!mediaId) return
+
+  playbackLoading.value = true
+  try {
+    const ticket = await fetchPlaybackTicket(mediaId)
+    if (seq !== ticketSequence) return
+    playbackUrl.value = ticket.url
+  } catch (error) {
+    if (seq !== ticketSequence) return
+    playbackError.value = error instanceof AuthApiError ? error.message : '无法获取播放地址。'
+  } finally {
+    if (seq === ticketSequence) playbackLoading.value = false
+  }
+}
+
+watch(selectedMediaId, (id) => {
+  void loadTicket(id)
+})
+
+function onTimeUpdate() {
+  if (!videoRef.value) return
+  currentTime.value = videoRef.value.currentTime
+}
+
+function onLoadedMetadata() {
+  if (!videoRef.value) return
+  duration.value = Number.isFinite(videoRef.value.duration) ? videoRef.value.duration : 0
+}
+
+function togglePlay() {
+  const video = videoRef.value
+  if (!video) return
+  if (video.paused) {
+    void video.play()
+  } else {
+    video.pause()
+  }
+}
+
+function seekTo(seconds: number) {
+  const video = videoRef.value
+  const total = effectiveDuration.value
+  const clamped = Math.max(0, total > 0 ? Math.min(total, seconds) : seconds)
+  currentTime.value = clamped
+  if (video) video.currentTime = clamped
+}
+
+function stepSeconds(delta: number) {
+  seekTo(currentTime.value + delta)
+}
+
+function scrubTimeline(event: MouseEvent) {
+  const total = effectiveDuration.value
+  if (total <= 0) return
+  const target = event.currentTarget as HTMLElement
+  const rect = target.getBoundingClientRect()
+  const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width))
+  seekTo(total * ratio)
+}
+
+function addMarkerAtPlayhead() {
+  const total = effectiveDuration.value
+  if (total <= 0) return
+  const startSec = Math.max(0, currentTime.value - 3)
+  const endSec = Math.min(total, Math.max(startSec + 4, currentTime.value + 5))
+  const nextMarker: HighlightMarker = {
+    id: `hl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    startSec,
+    endSec,
+    title: `高光片段 #${markers.value.length + 1}`,
+    status: 'accepted',
+  }
+  markers.value = [...markers.value, nextMarker].sort((a, b) => a.startSec - b.startSec)
+  notice.value = ''
+}
+
+function setMarkerStatus(id: string, status: HighlightMarker['status']) {
+  const target = markers.value.find((item) => item.id === id)
+  if (target) target.status = status
+}
+
+function removeMarker(id: string) {
+  markers.value = markers.value.filter((item) => item.id !== id)
+}
+
+function requestExport() {
+  notice.value = '高光成片导出接口待后端接入，当前打点保留在本页会话中。'
+}
+
+function onKeydown(event: KeyboardEvent) {
+  const tag = (document.activeElement as HTMLElement | null)?.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+  if (event.code === 'Space' && videoRef.value) {
+    event.preventDefault()
+    togglePlay()
+  } else if (event.key.toLowerCase() === 'm' && effectiveDuration.value > 0) {
+    event.preventDefault()
+    addMarkerAtPlayhead()
+  }
+}
+
+function formatClock(seconds: number) {
+  const s = Math.max(0, Math.floor(seconds))
+  const m = Math.floor(s / 60)
+  const r = s % 60
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
+}
+
+function formatTimecode(seconds: number) {
+  const safe = Math.max(0, seconds)
+  const h = Math.floor(safe / 3600)
+  const m = Math.floor((safe % 3600) / 60)
+  const s = Math.floor(safe % 60)
+  const f = Math.floor((safe % 1) * 24)
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}:${String(f).padStart(2, '0')}`
+}
+
+onMounted(() => {
+  document.addEventListener('keydown', onKeydown)
+  void loadMedia()
+})
+
+onUnmounted(() => {
+  document.removeEventListener('keydown', onKeydown)
+})
+</script>
+
 <template>
   <section class="page">
     <header class="page-header">
       <h1>高光打点</h1>
+      <div v-if="mediaList.length > 0" class="hl-header-actions">
+        <select v-model="selectedMediaId" class="studio-select" aria-label="选择视频素材">
+          <option v-for="item in mediaList" :key="item.mediaId" :value="item.mediaId">
+            {{ item.displayName }}
+          </option>
+        </select>
+        <button class="btn-ghost" type="button" :disabled="effectiveDuration <= 0" @click="addMarkerAtPlayhead">
+          <span class="amber-dot" aria-hidden="true"></span>
+          当前位置打点
+        </button>
+        <button class="primary" type="button" :disabled="acceptedCount === 0" @click="requestExport">
+          导出已采纳片段 ({{ acceptedCount }})
+        </button>
+      </div>
     </header>
 
-    <article class="card empty">
-      <h2>功能待接入</h2>
-    </article>
+    <p v-if="notice" class="auth-message" role="status">{{ notice }}</p>
+
+    <section v-if="listError" class="empty-box error" role="alert">
+      <h2>加载失败</h2>
+      <p>{{ listError }}</p>
+      <button class="primary" type="button" @click="loadMedia">重试</button>
+    </section>
+
+    <section v-else-if="loadingList" class="empty-box">
+      <p>正在加载素材…</p>
+    </section>
+
+    <section v-else-if="mediaList.length === 0" class="empty-box">
+      <h2>暂无可打点的就绪素材</h2>
+      <RouterLink class="primary" :to="{ name: 'media' }">前往素材库上传</RouterLink>
+    </section>
+
+    <div v-else class="hl-grid">
+      <div class="hl-main">
+        <div class="card monitor-card">
+          <div class="monitor-viewport">
+            <video
+              v-if="playbackUrl"
+              ref="videoRef"
+              class="monitor-video"
+              :src="playbackUrl"
+              playsinline
+              @timeupdate="onTimeUpdate"
+              @loadedmetadata="onLoadedMetadata"
+              @play="playing = true"
+              @pause="playing = false"
+              @ended="playing = false"
+              @error="playbackError = '视频加载失败'"
+            ></video>
+            <div v-else class="monitor-placeholder">
+              <span>{{ playbackLoading ? '正在加载视频…' : playbackError || '选择素材开始审片' }}</span>
+            </div>
+
+            <div class="monitor-hud mono">
+              <span>{{ formatTimecode(currentTime) }}</span>
+              <span class="hud-sep">/</span>
+              <span class="hud-total">{{ formatTimecode(effectiveDuration) }}</span>
+            </div>
+
+            <div v-if="activeMarker" class="monitor-tag">
+              {{ activeMarker.title }}
+            </div>
+          </div>
+
+          <div class="transport-bar">
+            <div class="transport-controls">
+              <button
+                class="primary play-btn"
+                type="button"
+                :disabled="!playbackUrl"
+                :aria-label="playing ? '暂停' : '播放'"
+                @click="togglePlay"
+              >
+                <svg v-if="playing" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <rect x="6" y="5" width="4" height="14" rx="1" />
+                  <rect x="14" y="5" width="4" height="14" rx="1" />
+                </svg>
+                <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M8 5v14l11-7z" />
+                </svg>
+              </button>
+              <button class="btn-ghost step-btn mono" type="button" :disabled="!playbackUrl" @click="stepSeconds(-5)">-5s</button>
+              <button class="btn-ghost step-btn mono" type="button" :disabled="!playbackUrl" @click="stepSeconds(5)">+5s</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card timeline-card">
+          <div class="timeline-head">
+            <span class="timeline-title">时间线</span>
+            <div class="timeline-legend mono">
+              <span><i class="legend-swatch amber"></i>已采纳</span>
+              <span><i class="legend-swatch muted"></i>待审</span>
+            </div>
+          </div>
+
+          <div class="timeline-ruler mono">
+            <span v-for="(tick, i) in rulerTicks" :key="i">{{ tick }}</span>
+          </div>
+
+          <div class="timeline-track" @click="scrubTimeline">
+            <div class="segments-lane">
+              <button
+                v-for="item in markers"
+                :key="item.id"
+                type="button"
+                :class="['segment-block', item.status]"
+                :style="{
+                  left: effectiveDuration > 0 ? `${(item.startSec / effectiveDuration) * 100}%` : '0%',
+                  width: effectiveDuration > 0 ? `${Math.max(2, ((item.endSec - item.startSec) / effectiveDuration) * 100)}%` : '4%',
+                }"
+                :title="item.title"
+                @click.stop="seekTo(item.startSec)"
+              ></button>
+            </div>
+
+            <div class="waveform-lane" aria-hidden="true">
+              <span v-for="(pct, idx) in waveformBars" :key="idx" :style="{ height: `${pct}%` }"></span>
+            </div>
+
+            <div class="playhead" :style="{ left: `${progressPercent}%` }" aria-hidden="true">
+              <i></i>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <aside class="card markers-panel">
+        <div class="markers-head">
+          <h2>高光片段</h2>
+          <span class="mono markers-count">{{ markers.length }}</span>
+        </div>
+
+        <div v-if="markers.length === 0" class="markers-empty">
+          <p>暂无高光片段</p>
+          <button class="btn-ghost" type="button" :disabled="effectiveDuration <= 0" @click="addMarkerAtPlayhead">
+            添加首个打点
+          </button>
+        </div>
+
+        <ul v-else class="markers-list">
+          <li
+            v-for="item in markers"
+            :key="item.id"
+            :class="['marker-card', item.status, { active: activeMarker?.id === item.id }]"
+            @click="seekTo(item.startSec)"
+          >
+            <div class="marker-top">
+              <span class="mono marker-range">{{ formatClock(item.startSec) }} – {{ formatClock(item.endSec) }}</span>
+              <button class="marker-remove" type="button" aria-label="移除打点" @click.stop="removeMarker(item.id)">×</button>
+            </div>
+            <input
+              v-model="item.title"
+              class="marker-title-input"
+              type="text"
+              maxlength="40"
+              @click.stop
+            >
+            <div class="marker-actions">
+              <button
+                type="button"
+                :class="['marker-btn', { active: item.status === 'accepted', ok: item.status === 'accepted' }]"
+                @click.stop="setMarkerStatus(item.id, 'accepted')"
+              >{{ item.status === 'accepted' ? '✓ 已采纳' : '采纳' }}</button>
+              <button
+                type="button"
+                :class="['marker-btn', { active: item.status === 'rejected', err: item.status === 'rejected' }]"
+                @click.stop="setMarkerStatus(item.id, 'rejected')"
+              >{{ item.status === 'rejected' ? '已剔除' : '剔除' }}</button>
+            </div>
+          </li>
+        </ul>
+      </aside>
+    </div>
   </section>
 </template>
+
+<style scoped>
+.hl-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.studio-select {
+  height: 36px;
+  max-width: 260px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.amber-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--amber);
+}
+
+.empty-box {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 56px 20px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 14px;
+  text-align: center;
+}
+
+.empty-box.error {
+  border-color: var(--error-line);
+  background: var(--error-soft);
+}
+
+.empty-box h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.empty-box p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.hl-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.85fr) minmax(280px, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.hl-main {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
+.monitor-card {
+  padding: 0;
+  overflow: hidden;
+}
+
+.monitor-viewport {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  background: #000;
+  overflow: hidden;
+}
+
+.monitor-video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.monitor-placeholder {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  place-items: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.monitor-hud {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: rgb(10 10 14 / 72%);
+  color: #f4f4f6;
+  font-size: 12px;
+  backdrop-filter: blur(8px);
+}
+
+.hud-sep {
+  margin: 0 6px;
+  opacity: 0.45;
+}
+
+.hud-total {
+  opacity: 0.72;
+}
+
+.monitor-tag {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: rgb(232 160 62 / 92%);
+  color: #140e04;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.transport-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+}
+
+.transport-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.play-btn {
+  width: 34px;
+  min-height: 32px;
+  padding: 0;
+}
+
+.step-btn {
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.timeline-card {
+  padding: 16px;
+  user-select: none;
+}
+
+.timeline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.timeline-title {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.timeline-legend {
+  display: flex;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.timeline-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.legend-swatch {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+}
+
+.legend-swatch.amber {
+  background: var(--amber);
+}
+
+.legend-swatch.muted {
+  background: var(--line-strong);
+}
+
+.timeline-ruler {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.timeline-track {
+  position: relative;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--inset);
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.segments-lane {
+  position: relative;
+  height: 26px;
+  margin-bottom: 8px;
+  border-radius: 5px;
+  background: rgb(255 255 255 / 3%);
+}
+
+.segment-block {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: var(--amber-line);
+  cursor: pointer;
+}
+
+.segment-block.accepted {
+  background: var(--amber);
+}
+
+.segment-block.rejected {
+  background: var(--line-strong);
+  opacity: 0.35;
+}
+
+.waveform-lane {
+  display: flex;
+  height: 46px;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.waveform-lane span {
+  flex: 1;
+  border-radius: 2px 2px 0 0;
+  background: var(--line-strong);
+}
+
+.playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--amber);
+  pointer-events: none;
+}
+
+.playhead i {
+  display: block;
+  width: 10px;
+  height: 10px;
+  margin-top: -1px;
+  margin-left: -4px;
+  background: var(--amber);
+  transform: rotate(45deg);
+}
+
+.markers-panel {
+  display: flex;
+  flex-direction: column;
+  padding: 16px;
+}
+
+.markers-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.markers-head h2 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.markers-count {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.markers-empty {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 36px 12px;
+  text-align: center;
+}
+
+.markers-empty p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.markers-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.marker-card {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--inset);
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease, opacity 150ms ease;
+}
+
+.marker-card.active {
+  border-color: var(--amber-line);
+  background: var(--elevated);
+}
+
+.marker-card.rejected {
+  opacity: 0.48;
+}
+
+.marker-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.marker-range {
+  color: var(--amber);
+  font-size: 11.5px;
+}
+
+.marker-remove {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.marker-remove:hover {
+  color: var(--error);
+}
+
+.marker-title-input {
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 560;
+}
+
+.marker-title-input:focus {
+  border-color: var(--line-strong);
+  background: var(--panel);
+  outline: none;
+}
+
+.marker-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.marker-btn {
+  height: 28px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 540;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+
+.marker-btn.ok {
+  border-color: var(--ok-line);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.marker-btn.err {
+  border-color: var(--error-line);
+  background: var(--error-soft);
+  color: var(--error);
+}
+
+@media (max-width: 960px) {
+  .hl-grid {
+    grid-template-columns: 1fr;
+  }
+}
+</style>

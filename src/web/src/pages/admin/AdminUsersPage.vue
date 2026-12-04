@@ -196,24 +196,26 @@ function formatTime(value: string) {
 .admin-header {
   display: flex;
   max-width: none;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 20px;
 }
 
 .admin-filter {
-  display: grid;
-  gap: 6px;
-  color: var(--muted);
-  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
 }
 
 .admin-filter select {
   min-width: 130px;
-  padding: 8px 10px;
+  height: 34px;
+  padding: 0 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--panel);
+  background: var(--inset);
   color: var(--text);
   font: inherit;
 }
@@ -221,6 +223,11 @@ function formatTime(value: string) {
 .admin-table-card {
   padding: 0;
   overflow: hidden;
+}
+
+.admin-table-card > .auth-hint {
+  padding: 28px 18px;
+  text-align: center;
 }
 
 .admin-user-list {
@@ -234,7 +241,7 @@ function formatTime(value: string) {
   align-items: center;
   justify-content: space-between;
   gap: 20px;
-  padding: 16px 18px;
+  padding: 15px 18px;
   border-bottom: 1px solid var(--line);
 }
 
@@ -249,7 +256,7 @@ function formatTime(value: string) {
 .admin-user-main p {
   margin: 5px 0 0;
   overflow-wrap: anywhere;
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 .admin-user-title {
@@ -261,29 +268,29 @@ function formatTime(value: string) {
 
 .admin-status,
 .admin-role {
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 999px;
-  font-size: 12px;
-  font-weight: 650;
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .admin-status {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--amber-soft);
+  color: var(--amber);
 }
 
 .admin-status.disabled {
-  background: #fff1ef;
+  background: var(--error-soft);
   color: var(--error);
 }
 
 .admin-role {
-  background: var(--bg);
-  color: var(--muted);
+  background: var(--inset);
+  color: var(--text-secondary);
 }
 
 .admin-role.self {
-  background: #eaf7ef;
+  background: var(--ok-soft);
   color: var(--ok);
 }
 
@@ -295,23 +302,28 @@ function formatTime(value: string) {
 
 .admin-actions button,
 .admin-pagination button {
-  padding: 7px 11px;
+  height: 32px;
+  padding: 0 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--panel);
-  color: var(--text);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
   cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 
 .admin-actions button:hover:not(:disabled),
 .admin-pagination button:hover:not(:disabled) {
-  background: var(--accent-soft);
+  border-color: var(--line-strong);
+  background: var(--hover);
+  color: var(--text);
 }
 
 .admin-actions button:disabled,
 .admin-pagination button:disabled {
   cursor: not-allowed;
-  opacity: 0.5;
+  opacity: 0.45;
 }
 
 .admin-pagination {
@@ -322,7 +334,7 @@ function formatTime(value: string) {
   padding: 14px;
   border-top: 1px solid var(--line);
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 @media (max-width: 640px) {
