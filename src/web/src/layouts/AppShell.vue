@@ -402,7 +402,7 @@ onUnmounted(() => {
         </div>
       </header>
 
-      <main class="content">
+      <main :class="['content', { 'full-bleed': Boolean(route.meta.fullBleed) }]">
         <RouterView />
       </main>
     </div>
@@ -845,9 +845,20 @@ onUnmounted(() => {
 }
 
 .content {
-  width: min(1260px, 100%);
+  width: min(1440px, 100%);
   margin: 0 auto;
   padding: 24px 24px 56px;
+}
+
+.content.full-bleed {
+  display: flex;
+  width: 100%;
+  max-width: none;
+  height: calc(100dvh - 56px);
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  flex-direction: column;
 }
 
 .mobile-nav {
@@ -911,6 +922,11 @@ onUnmounted(() => {
 
   .content {
     padding: 20px 16px 84px;
+  }
+
+  .content.full-bleed {
+    height: calc(100dvh - 56px - 56px);
+    padding: 0;
   }
 
   .mobile-nav {
