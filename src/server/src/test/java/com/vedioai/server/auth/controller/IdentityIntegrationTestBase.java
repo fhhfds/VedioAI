@@ -24,7 +24,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
                 "vedioai.auth.mail.dispatcher-enabled=false",
                 "vedioai.media.storage-type=local",
                 "vedioai.media.worker-enabled=false",
-                "vedioai.media.cleanup-enabled=false"
+                "vedioai.media.cleanup-enabled=false",
+                "vedioai.analysis.worker-enabled=false"
         })
 public abstract class IdentityIntegrationTestBase {
 

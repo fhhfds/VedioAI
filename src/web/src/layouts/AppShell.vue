@@ -17,6 +17,7 @@ const navGroups = [
   {
     label: 'AI 创作台',
     items: [
+      { to: 'analysis', label: '视频分析', icon: 'analysis' },
       { to: 'highlights', label: '高光打点', icon: 'highlights' },
       { to: 'narration', label: 'AI 解说', icon: 'narration' },
     ],
@@ -31,6 +32,7 @@ const navGroups = [
 
 const mobileLinks = [
   { to: 'media', label: '素材库' },
+  { to: 'analysis', label: '视频分析' },
   { to: 'highlights', label: '高光打点' },
   { to: 'narration', label: 'AI 解说' },
   { to: 'artifacts', label: '成果库' },
@@ -194,6 +196,20 @@ onUnmounted(() => {
                   >
                     <rect x="2" y="4" width="20" height="16" rx="2.5" />
                     <path d="M7 4v16M17 4v16M2 9h5M17 9h5M2 15h5M17 15h5" />
+                  </svg>
+                  <svg
+                    v-else-if="link.icon === 'analysis'"
+                    class="nav-icon"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <circle cx="11" cy="11" r="6" />
+                    <path d="M15.5 15.5 21 21" />
                   </svg>
                   <svg
                     v-else-if="link.icon === 'highlights'"
@@ -902,7 +918,7 @@ onUnmounted(() => {
     inset: auto 0 0;
     z-index: 30;
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: 4px;
     padding: 8px 8px calc(8px + env(safe-area-inset-bottom));
     border-top: 1px solid var(--line);

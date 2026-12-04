@@ -48,6 +48,12 @@ const router = createRouter({
           meta: { title: '素材库' },
         },
         {
+          path: 'analysis',
+          name: 'analysis',
+          component: () => import('@/pages/AnalysisPage.vue'),
+          meta: { title: '视频分析' },
+        },
+        {
           path: 'narration',
           name: 'narration',
           component: () => import('@/pages/NarrationStudioPage.vue'),
