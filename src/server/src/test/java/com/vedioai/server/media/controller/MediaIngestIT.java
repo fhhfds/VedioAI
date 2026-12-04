@@ -36,7 +36,8 @@ import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
                 "vedioai.media.storage-root=target/test-media-store",
                 "vedioai.media.storage-type=local",
                 "vedioai.media.worker-enabled=false",
-                "vedioai.media.cleanup-enabled=false"
+                "vedioai.media.cleanup-enabled=false",
+                "vedioai.analysis.worker-enabled=false"
         })
 class MediaIngestIT extends IdentityIntegrationTestBase {
 
