@@ -170,6 +170,9 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
   }
 
   if (!response.ok) {
+    if (response.status === 401 && typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('vedioai:auth-expired'))
+    }
     const error = (payload as AuthErrorResponse | null)?.error
     throw new AuthApiError(
       response.status,

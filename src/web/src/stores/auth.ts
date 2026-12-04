@@ -39,6 +39,11 @@ export const useAuthStore = defineStore('auth', () => {
         // Another tab changed identity but this tab could not refresh.
       })
     })
+    window.addEventListener('vedioai:auth-expired', () => {
+      if (session.value.status !== 'authenticated') return
+      session.value = { status: 'anonymous' }
+      broadcastIdentityChange()
+    })
   }
 
   async function bootstrapSession() {
