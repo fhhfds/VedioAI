@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import { AuthApiError } from '@/api/auth'
+import { AuthApiError, fetchAuthPolicy } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 
 const links = [
@@ -22,6 +22,10 @@ const taskButton = ref<HTMLButtonElement>()
 const accountButton = ref<HTMLButtonElement>()
 const logoutError = ref('')
 const loggingOut = ref(false)
+const idleSeconds = ref(1800)
+const lastActivity = ref(Date.now())
+let idleTimer: number | undefined
+let idleLoggingOut = false
 
 const account = computed(() =>
   auth.session.status === 'authenticated' ? auth.session.account.user : null,
@@ -51,6 +55,30 @@ async function signOut() {
   }
 }
 
+function markActivity() {
+  lastActivity.value = Date.now()
+}
+
+async function checkIdle() {
+  if (auth.session.status !== 'authenticated' || idleLoggingOut) return
+  if (Date.now() - lastActivity.value < idleSeconds.value * 1000) return
+
+  idleLoggingOut = true
+  try {
+    await auth.logout()
+  } catch {
+    auth.markAnonymous()
+  }
+  await router.replace({ name: 'login', query: { idle: '1' } })
+}
+
+function onVisibilityChange() {
+  if (document.visibilityState === 'visible') {
+    void checkIdle()
+    markActivity()
+  }
+}
+
 async function closeOnEscape(event: KeyboardEvent) {
   if (!activePanel.value) return
   event.preventDefault()
@@ -76,8 +104,26 @@ watch(() => auth.session.status, async (status) => {
   }
 })
 
-onMounted(() => document.addEventListener('pointerdown', closeOnOutsideClick))
-onUnmounted(() => document.removeEventListener('pointerdown', closeOnOutsideClick))
+onMounted(() => {
+  document.addEventListener('pointerdown', closeOnOutsideClick)
+  document.addEventListener('pointerdown', markActivity)
+  document.addEventListener('keydown', markActivity)
+  document.addEventListener('touchstart', markActivity, { passive: true })
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  idleTimer = window.setInterval(() => void checkIdle(), 15_000)
+  void fetchAuthPolicy()
+    .then((policy) => { idleSeconds.value = policy.idleTimeoutSeconds })
+    .catch(() => {})
+})
+
+onUnmounted(() => {
+  document.removeEventListener('pointerdown', closeOnOutsideClick)
+  document.removeEventListener('pointerdown', markActivity)
+  document.removeEventListener('keydown', markActivity)
+  document.removeEventListener('touchstart', markActivity)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  if (idleTimer !== undefined) window.clearInterval(idleTimer)
+})
 </script>
 
 <template>

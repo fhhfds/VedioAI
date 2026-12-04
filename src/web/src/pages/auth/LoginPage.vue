@@ -19,7 +19,9 @@ const notice = ref(
       ? '密码已修改，请使用新密码重新登录。'
       : route.query.passwordReset === '1'
         ? '密码已重置，请使用新密码登录。'
-        : '',
+        : route.query.idle === '1'
+          ? '登录已过期，请重新登录。'
+          : '',
 )
 const errorMessage = ref('')
 const submitting = ref(false)

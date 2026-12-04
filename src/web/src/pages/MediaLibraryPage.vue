@@ -14,6 +14,7 @@ import {
   type MediaStatus,
   type MediaSummary,
 } from '@/api/media'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import UploadDialog from '@/components/media/UploadDialog.vue'
 
 const filters = ref<{
@@ -38,9 +39,11 @@ const detailError = ref('')
 const playbackUrl = ref('')
 const playbackLoading = ref(false)
 const playbackError = ref('')
-const confirmingDelete = ref(false)
-const deleting = ref(false)
-const deleteError = ref('')
+type DeleteTarget = { mediaId: string; displayName: string; version: number }
+const deleteTarget = ref<DeleteTarget | null>(null)
+const deleteDialogOpen = ref(false)
+const deleteBusy = ref(false)
+const deleteDialogError = ref('')
 
 let loadSequence = 0
 let detailSequence = 0
@@ -129,8 +132,6 @@ async function openDetail(item: MediaSummary) {
   playbackUrl.value = ''
   playbackError.value = ''
   playbackLoading.value = false
-  confirmingDelete.value = false
-  deleteError.value = ''
   const sequence = ++detailSequence
 
   try {
@@ -156,25 +157,40 @@ function closeDetail() {
   playbackUrl.value = ''
   playbackError.value = ''
   playbackLoading.value = false
-  confirmingDelete.value = false
-  deleteError.value = ''
 }
 
-async function deleteCurrent() {
-  if (!detail.value || deleting.value) return
+function requestDelete(item: DeleteTarget) {
+  if (deleteBusy.value) return
+  deleteTarget.value = item
+  deleteDialogError.value = ''
+  deleteDialogOpen.value = true
+}
 
-  deleting.value = true
-  deleteError.value = ''
+function cancelDelete() {
+  if (deleteBusy.value) return
+  deleteDialogOpen.value = false
+  deleteTarget.value = null
+  deleteDialogError.value = ''
+}
+
+async function confirmDelete() {
+  const target = deleteTarget.value
+  if (!target || deleteBusy.value) return
+
+  deleteBusy.value = true
+  deleteDialogError.value = ''
   try {
-    await deleteMedia(detail.value.mediaId, detail.value.version)
-    closeDetail()
+    await deleteMedia(target.mediaId, target.version)
+    deleteDialogOpen.value = false
+    deleteTarget.value = null
+    if (selectedId.value === target.mediaId) closeDetail()
     await load()
   } catch (error) {
-    deleteError.value = error instanceof AuthApiError
+    deleteDialogError.value = error instanceof AuthApiError
       ? error.message
       : '删除失败'
   } finally {
-    deleting.value = false
+    deleteBusy.value = false
   }
 }
 
@@ -298,8 +314,15 @@ function formatDate(value: string) {
         tabindex="0"
         role="button"
         @click="openDetail(item)"
-        @keydown.enter="openDetail(item)"
+        @keydown.enter.self="openDetail(item)"
       >
+        <button
+          v-if="item.allowedActions.includes('DELETE')"
+          class="media-card-delete"
+          type="button"
+          :aria-label="`删除 ${item.displayName}`"
+          @click.stop="requestDelete(item)"
+        >×</button>
         <div class="media-cover" aria-hidden="true">
           <span>{{ item.displayName.slice(0, 1).toUpperCase() }}</span>
         </div>
@@ -351,10 +374,7 @@ function formatDate(value: string) {
           <div><dt>原始名称</dt><dd>{{ detail.originalName }}</dd></div>
           <div><dt>容器/编码</dt><dd>{{ detail.container || '待探测' }} / {{ detail.videoCodec || '待探测' }}</dd></div>
           <div><dt>分辨率</dt><dd>{{ detail.width && detail.height ? `${detail.width} × ${detail.height}` : '待探测' }}</dd></div>
-          <div><dt>处理任务</dt><dd>{{ detail.processingJobId || '暂无' }}</dd></div>
-          <div><dt>允许动作</dt><dd>{{ detail.allowedActions.join(' / ') }}</dd></div>
-          <div><dt>可删除</dt><dd>{{ detail.deletion.canDelete ? '是' : '否' }}</dd></div>
-        </dl>
+                  </dl>
 
         <section v-if="detail.status === 'READY'" class="media-playback">
           <video
@@ -387,19 +407,11 @@ function formatDate(value: string) {
         </section>
 
         <section v-if="detail.allowedActions.includes('DELETE')" class="media-delete">
-          <template v-if="!confirmingDelete">
-            <button class="media-delete-button" type="button" @click="confirmingDelete = true">删除</button>
-          </template>
-          <template v-else>
-            <span>确定删除？</span>
-            <button class="media-delete-button" type="button" :disabled="deleting" @click="deleteCurrent">
-              {{ deleting ? '删除中…' : '确认删除' }}
-            </button>
-            <button class="media-cancel-button" type="button" :disabled="deleting" @click="confirmingDelete = false">
-              取消
-            </button>
-          </template>
-          <p v-if="deleteError" class="auth-field-error" role="alert">{{ deleteError }}</p>
+          <button
+            class="media-delete-button"
+            type="button"
+            @click="requestDelete({ mediaId: detail.mediaId, displayName: detail.displayName, version: detail.version })"
+          >删除</button>
         </section>
       </template>
     </aside>
@@ -410,6 +422,18 @@ function formatDate(value: string) {
     :policy="policy"
     @close="uploadOpen = false"
     @uploaded="load"
+  />
+
+  <ConfirmDialog
+    :open="deleteDialogOpen"
+    title="删除素材"
+    :message="`确定删除「${deleteTarget?.displayName || ''}」？`"
+    confirm-label="删除"
+    danger
+    :loading="deleteBusy"
+    :error="deleteDialogError"
+    @cancel="cancelDelete"
+    @confirm="confirmDelete"
   />
 </template>
 
@@ -526,6 +550,7 @@ function formatDate(value: string) {
 }
 
 .media-card {
+  position: relative;
   display: flex;
   min-width: 0;
   overflow: hidden;
@@ -535,6 +560,43 @@ function formatDate(value: string) {
   cursor: pointer;
   text-align: left;
   transition: border-color 120ms ease, transform 120ms ease;
+}
+
+.media-card-delete {
+  position: absolute;
+  z-index: 2;
+  top: 8px;
+  right: 8px;
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(20 16 40 / 72%);
+  color: #fff;
+  cursor: pointer;
+  font-size: 21px;
+  line-height: 1;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease, background 120ms ease;
+}
+
+.media-card:hover .media-card-delete,
+.media-card:focus-within .media-card-delete {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.media-card-delete:hover {
+  background: var(--error);
+}
+
+.media-card-delete:disabled {
+  cursor: wait;
+  opacity: 0.6;
 }
 
 .media-card:hover,
@@ -732,22 +794,13 @@ function formatDate(value: string) {
   border-top: 1px solid var(--line);
 }
 
-.media-delete-button,
-.media-cancel-button {
+.media-delete-button {
   padding: 8px 12px;
-  border: 1px solid var(--line);
+  border: 1px solid #e0b4ae;
   border-radius: 8px;
   background: var(--panel);
-  cursor: pointer;
-}
-
-.media-delete-button {
-  border-color: #e0b4ae;
   color: var(--error);
-}
-
-.media-cancel-button {
-  color: var(--text);
+  cursor: pointer;
 }
 
 .media-failure,
@@ -784,6 +837,13 @@ function formatDate(value: string) {
 
 .media-error-text {
   color: var(--error);
+}
+
+@media (hover: none) {
+  .media-card-delete {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 @media (max-width: 700px) {
