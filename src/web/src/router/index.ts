@@ -51,7 +51,7 @@ const router = createRouter({
           path: 'analysis',
           name: 'analysis',
           component: () => import('@/pages/AnalysisPage.vue'),
-          meta: { title: '视频分析' },
+          meta: { title: '视频分析', fullBleed: true },
         },
         {
           path: 'narration',
