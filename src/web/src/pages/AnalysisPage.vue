@@ -791,11 +791,25 @@ function formatClock(ms: number | null) {
 function formatShortTime(value: string) {
   const d = new Date(value)
   if (Number.isNaN(d.getTime())) return ''
+  const now = new Date()
+  const sameDay = d.getFullYear() === now.getFullYear()
+    && d.getMonth() === now.getMonth()
+    && d.getDate() === now.getDate()
+  return new Intl.DateTimeFormat('zh-CN', sameDay
+    ? { hour: '2-digit', minute: '2-digit', hour12: false }
+    : { month: '2-digit', day: '2-digit' }).format(d)
+}
+
+function formatFullTime(value: string) {
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return ''
   return new Intl.DateTimeFormat('zh-CN', {
+    year: 'numeric',
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
+    hour12: false,
   }).format(d)
 }
 
@@ -918,7 +932,7 @@ function formatBytes(value: number) {
               >
                 <span :class="['thread-dot', threadStatusDot(th)]" aria-hidden="true"></span>
                 <span class="thread-title" :title="th.title">{{ th.title }}</span>
-                <span class="thread-time mono">{{ formatShortTime(th.createdAt) }}</span>
+                <span class="thread-time mono" :title="formatFullTime(th.createdAt)">{{ formatShortTime(th.createdAt) }}</span>
               </button>
             </div>
           </div>
@@ -1619,6 +1633,7 @@ function formatBytes(value: number) {
 
 .thread-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   padding: 4px 6px 6px 14px;
 }
@@ -1632,6 +1647,7 @@ function formatBytes(value: number) {
 .thread-item {
   display: flex;
   width: 100%;
+  min-width: 0;
   align-items: center;
   gap: 7px;
   padding: 6.5px 8px;
@@ -1690,6 +1706,7 @@ function formatBytes(value: number) {
   flex: 0 0 auto;
   color: var(--muted);
   font-size: 10.5px;
+  white-space: nowrap;
 }
 
 /* ======================== Center Conversation Pane ======================== */

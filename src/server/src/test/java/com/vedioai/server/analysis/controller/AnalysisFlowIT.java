@@ -49,6 +49,8 @@ class AnalysisFlowIT extends IdentityIntegrationTestBase {
         TestAccountClient.Response models = client.get("/api/analysis/models");
         assertEquals(200, models.status(), models.body());
         assertTrue(models.body().contains("deepseek-ai/DeepSeek-V3.2"));
+        assertFalse(models.body().contains("Embedding"));
+        assertFalse(models.body().contains("Reranker"));
 
         TestAccountClient.Response badModel = client.post(
                 "/api/analysis",

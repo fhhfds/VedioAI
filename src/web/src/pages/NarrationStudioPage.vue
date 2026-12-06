@@ -1,9 +1,22 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
 import { AuthApiError } from '@/api/auth'
 import { fetchMediaList, fetchPlaybackTicket, type MediaSummary } from '@/api/media'
+import {
+  createNarration,
+  createNarrationRender,
+  downloadNarrationRender,
+  fetchNarration,
+  fetchNarrationById,
+  fetchNarrationRender,
+  generateNarration,
+  saveNarration,
+  type NarrationProject,
+  type NarrationRender,
+  type NarrationSegment,
+} from '@/api/narrations'
 
 interface ScriptSegment {
   id: string
@@ -11,6 +24,8 @@ interface ScriptSegment {
   endSec: number
   text: string
 }
+
+const RENDER_KEY = 'vedioai:narration:render:'
 
 const voicePresets = [
   { id: 'doc', name: '沉稳纪录', desc: '低沉克制' },
@@ -37,6 +52,22 @@ const segments = ref<ScriptSegment[]>([])
 const activeSegmentId = ref('')
 const notice = ref('')
 
+const projectId = ref('')
+const projectStatus = ref<NarrationProject['status']>('DRAFT')
+const revision = ref(0)
+const scriptSource = ref('')
+const scriptNote = ref('')
+const scriptError = ref('')
+const saving = ref(false)
+const saveError = ref('')
+const savedSignature = ref('')
+const duration = ref(0)
+
+const renderStatus = ref<'IDLE' | NarrationRender['status']>('IDLE')
+const renderId = ref('')
+const renderFileName = ref('')
+const renderError = ref('')
+
 const activeSegment = computed(() =>
   segments.value.find((item) => item.id === activeSegmentId.value) ?? null,
 )
@@ -45,6 +76,23 @@ const totalChars = computed(() =>
 )
 
 let ticketSequence = 0
+let projectSequence = 0
+let saveTimer: number | undefined
+let saveInFlight: Promise<boolean> | null = null
+let projectTimer: number | undefined
+let renderTimer: number | undefined
+let renderSequence = 0
+
+const generating = computed(() =>
+  projectStatus.value === 'QUEUED' || projectStatus.value === 'GENERATING',
+)
+const dirty = computed(() =>
+  projectId.value.length > 0
+  && signature() !== savedSignature.value,
+)
+const rendering = computed(() =>
+  renderStatus.value === 'QUEUED' || renderStatus.value === 'RUNNING',
+)
 
 async function loadMedia() {
   loadingList.value = true
@@ -93,22 +141,310 @@ async function loadTicket(mediaId: string) {
 }
 
 watch(selectedMediaId, (id) => {
+  cancelSaveTimer()
+  resetRender()
   void loadTicket(id)
+  void loadProject(id)
 })
 
+watch([segments, voice, speed, duckingDb], () => {
+  if (!projectId.value || generating.value) return
+  cancelSaveTimer()
+  saveTimer = window.setTimeout(() => {
+    void saveProject()
+  }, 800)
+}, { deep: true })
+
+async function loadProject(mediaId: string) {
+  const seq = ++projectSequence
+  cancelSaveTimer()
+  resetRender()
+  projectId.value = ''
+  projectStatus.value = 'DRAFT'
+  revision.value = 0
+  segments.value = []
+  activeSegmentId.value = ''
+  scriptSource.value = ''
+  scriptNote.value = ''
+  scriptError.value = ''
+  saveError.value = ''
+  savedSignature.value = ''
+  notice.value = ''
+  if (!mediaId) return
+
+  try {
+    let project = await fetchNarration(mediaId)
+    if (!project) {
+      project = await createNarration(mediaId)
+    }
+    if (seq !== projectSequence || mediaId !== selectedMediaId.value) return
+    applyProject(project)
+    restoreRender(project.projectId)
+    if (project.status === 'QUEUED' || project.status === 'GENERATING') {
+      pollProject(project.projectId)
+    }
+  } catch (error) {
+    if (seq !== projectSequence) return
+    saveError.value = error instanceof AuthApiError ? error.message : '无法加载解说项目'
+  }
+}
+
+function applyProject(project: NarrationProject) {
+  const previousActiveId = activeSegmentId.value
+  projectId.value = project.projectId
+  projectStatus.value = project.status
+  revision.value = project.revision
+  voice.value = (['doc', 'tech', 'film'].includes(project.voice)
+    ? project.voice
+    : 'doc') as (typeof voicePresets)[number]['id']
+  speed.value = project.speed
+  duckingDb.value = project.duckingDb
+  scriptSource.value = project.scriptSource ?? ''
+  scriptNote.value = project.scriptNote ?? ''
+  scriptError.value = project.scriptError ?? ''
+  segments.value = project.segments.map((segment) => ({
+    id: segment.segmentId,
+    startSec: segment.startMs / 1000,
+    endSec: segment.endMs / 1000,
+    text: segment.text,
+  }))
+  activeSegmentId.value = segments.value.find((segment) => segment.id === previousActiveId)?.id
+    ?? segments.value[0]?.id
+    ?? ''
+  savedSignature.value = signature()
+  renderError.value = ''
+}
+
+function cancelSaveTimer() {
+  if (saveTimer !== undefined) {
+    window.clearTimeout(saveTimer)
+    saveTimer = undefined
+  }
+}
+
+async function saveProject(): Promise<boolean> {
+  if (!projectId.value || generating.value) return false
+  if (!dirty.value) return true
+  if (saveInFlight) return saveInFlight
+
+  const id = projectId.value
+  const before = signature()
+  saveInFlight = (async () => {
+    saving.value = true
+    saveError.value = ''
+    try {
+      const project = await saveNarration(
+        id,
+        revision.value,
+        voice.value,
+        speed.value,
+        duckingDb.value,
+        segments.value.map(toApiSegment),
+      )
+      if (id !== projectId.value) return false
+      applyProject(project)
+      notice.value = '脚本已保存'
+      return true
+    } catch (error) {
+      if (id !== projectId.value) return false
+      saveError.value = error instanceof AuthApiError ? error.message : '保存失败'
+      return false
+    } finally {
+      saving.value = false
+      saveInFlight = null
+      if (before !== signature()) {
+        cancelSaveTimer()
+        saveTimer = window.setTimeout(() => {
+          void saveProject()
+        }, 500)
+      }
+    }
+  })()
+  return saveInFlight
+}
+
+async function generateScript() {
+  if (!projectId.value || generating.value) return
+  cancelSaveTimer()
+  scriptError.value = ''
+  saveError.value = ''
+  notice.value = ''
+  try {
+    const project = await generateNarration(projectId.value)
+    projectStatus.value = project.status
+    pollProject(project.projectId)
+  } catch (error) {
+    saveError.value = error instanceof AuthApiError ? error.message : '无法启动脚本生成'
+  }
+}
+
+function pollProject(id: string) {
+  const seq = ++projectSequence
+  const tick = async () => {
+    if (seq !== projectSequence) return
+    try {
+      const project = await fetchNarrationById(id)
+      if (seq !== projectSequence) return
+      applyProject(project)
+      if (project.status === 'QUEUED' || project.status === 'GENERATING') {
+        projectTimer = window.setTimeout(tick, 2000)
+      } else if (project.status === 'READY') {
+        notice.value = project.scriptSource === 'AI'
+          ? 'AI 解说脚本已生成'
+          : project.scriptNote || '解说脚本已生成'
+      }
+    } catch (error) {
+      if (seq !== projectSequence) return
+      scriptError.value = error instanceof AuthApiError ? error.message : '无法读取脚本生成进度'
+    }
+  }
+  void tick()
+}
+
+async function renderNarration() {
+  if (!projectId.value || generating.value || rendering.value || segments.value.length === 0) {
+    return
+  }
+  const saved = await saveProject()
+  if (!saved) return
+
+  resetRender()
+  renderStatus.value = 'QUEUED'
+  try {
+    const render = await createNarrationRender(projectId.value, revision.value)
+    renderId.value = render.renderId
+    renderFileName.value = render.fileName ?? ''
+    renderStatus.value = render.status
+    rememberRender(projectId.value, render.renderId)
+    pollRender(render.renderId)
+  } catch (error) {
+    renderStatus.value = 'FAILED'
+    renderError.value = error instanceof AuthApiError ? error.message : '无法启动解说成片'
+  }
+}
+
+function pollRender(id: string) {
+  const seq = ++renderSequence
+  const tick = async () => {
+    if (seq !== renderSequence) return
+    try {
+      const render = await fetchNarrationRender(id)
+      if (seq !== renderSequence) return
+      renderStatus.value = render.status
+      renderFileName.value = render.fileName ?? ''
+      if (render.status === 'QUEUED' || render.status === 'RUNNING') {
+        renderTimer = window.setTimeout(tick, 2000)
+      } else if (render.status === 'SUCCEEDED') {
+        notice.value = '解说成片已生成'
+      } else {
+        renderError.value = render.failureMessage || '解说成片生成失败'
+      }
+    } catch (error) {
+      if (seq !== renderSequence) return
+      renderStatus.value = 'FAILED'
+      renderError.value = error instanceof AuthApiError ? error.message : '无法读取合成进度'
+    }
+  }
+  void tick()
+}
+
+function resetRender() {
+  renderSequence += 1
+  if (renderTimer !== undefined) {
+    window.clearTimeout(renderTimer)
+    renderTimer = undefined
+  }
+  renderStatus.value = 'IDLE'
+  renderId.value = ''
+  renderFileName.value = ''
+  renderError.value = ''
+}
+
+function rememberRender(id: string, currentRenderId: string) {
+  try {
+    localStorage.setItem(RENDER_KEY + id, currentRenderId)
+  } catch {
+    // Private browsing can disable storage; the current session still works.
+  }
+}
+
+function restoreRender(id: string) {
+  try {
+    const currentRenderId = localStorage.getItem(RENDER_KEY + id)
+    if (!currentRenderId) return
+    renderId.value = currentRenderId
+    pollRender(currentRenderId)
+  } catch {
+    // Private browsing can disable storage; the current session still works.
+  }
+}
+
+async function downloadRender() {
+  if (!renderId.value) return
+  try {
+    await downloadNarrationRender(renderId.value, renderFileName.value)
+    notice.value = '已开始下载'
+  } catch (error) {
+    renderError.value = error instanceof AuthApiError ? error.message : '下载失败'
+  }
+}
+
+function toApiSegment(segment: ScriptSegment): NarrationSegment {
+  return {
+    segmentId: segment.id,
+    startMs: Math.round(segment.startSec * 1000),
+    endMs: Math.round(segment.endSec * 1000),
+    text: segment.text.trim(),
+  }
+}
+
+function signature() {
+  return JSON.stringify({
+    voice: voice.value,
+    speed: speed.value,
+    duckingDb: duckingDb.value,
+    segments: segments.value.map((segment) => [
+      segment.id,
+      Math.round(segment.startSec * 1000),
+      Math.round(segment.endSec * 1000),
+      segment.text,
+    ]),
+  })
+}
+
+function effectiveDuration() {
+  if (duration.value > 0) return duration.value
+  const ms = mediaList.value.find(
+    (item) => item.mediaId === selectedMediaId.value,
+  )?.durationMs
+  return ms && ms > 0 ? ms / 1000 : 0
+}
+
 function addSegment() {
+  if (generating.value) return
   const current = videoRef.value ? Math.floor(videoRef.value.currentTime) : 0
+  const total = effectiveDuration()
   const startSec = segments.value.length > 0 && current === 0
     ? segments.value[segments.value.length - 1]!.endSec
     : current
+  const endSec = total > 0
+    ? Math.min(total, Math.max(startSec + 1, startSec + 15))
+    : startSec + 15
   const seg: ScriptSegment = {
     id: `seg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
     startSec,
-    endSec: startSec + 15,
+    endSec,
     text: '',
   }
   segments.value = [...segments.value, seg]
   activeSegmentId.value = seg.id
+}
+
+function onLoadedMetadata() {
+  if (!videoRef.value) return
+  duration.value = Number.isFinite(videoRef.value.duration)
+    ? videoRef.value.duration
+    : 0
 }
 
 function focusSegment(seg: ScriptSegment) {
@@ -119,14 +455,11 @@ function focusSegment(seg: ScriptSegment) {
 }
 
 function removeSegment(id: string) {
+  if (generating.value) return
   segments.value = segments.value.filter((item) => item.id !== id)
   if (activeSegmentId.value === id) {
     activeSegmentId.value = segments.value[0]?.id ?? ''
   }
-}
-
-function requestSynthesize() {
-  notice.value = 'AI 解说合成与导出接口待后端接入，当前脚本保留在本页会话中。'
 }
 
 function formatClock(seconds: number) {
@@ -137,6 +470,12 @@ function formatClock(seconds: number) {
 }
 
 onMounted(loadMedia)
+onUnmounted(() => {
+  projectSequence += 1
+  ticketSequence += 1
+  cancelSaveTimer()
+  resetRender()
+})
 </script>
 
 <template>
@@ -149,14 +488,48 @@ onMounted(loadMedia)
             {{ item.displayName }}
           </option>
         </select>
-        <button class="btn-ghost" type="button" @click="addSegment">添加分段</button>
-        <button class="primary" type="button" :disabled="segments.length === 0" @click="requestSynthesize">
-          生成解说成片
+        <button class="btn-ghost" type="button" :disabled="generating || !projectId" @click="addSegment">添加分段</button>
+        <button
+          class="btn-ghost"
+          type="button"
+          :disabled="generating || saving || !dirty"
+          @click="saveProject"
+        >
+          {{ saving ? '保存中…' : dirty ? '保存' : '已保存' }}
+        </button>
+        <button
+          class="btn-ghost"
+          type="button"
+          :disabled="generating || !projectId"
+          @click="generateScript"
+        >
+          {{ generating ? '生成中…' : 'AI 生成脚本' }}
+        </button>
+        <button
+          v-if="renderStatus === 'SUCCEEDED'"
+          class="primary"
+          type="button"
+          @click="downloadRender"
+        >
+          下载解说成片
+        </button>
+        <button
+          v-else
+          class="primary"
+          type="button"
+          :disabled="generating || rendering || segments.length === 0"
+          @click="renderNarration"
+        >
+          {{ rendering ? '合成中…' : '生成解说成片' }}
         </button>
       </div>
     </header>
 
-    <p v-if="notice" class="auth-message" role="status">{{ notice }}</p>
+    <p v-if="saveError || renderError || scriptError" class="auth-message auth-field-error" role="alert">
+      {{ saveError || renderError || scriptError }}
+    </p>
+    <p v-else-if="notice" class="auth-message" role="status">{{ notice }}</p>
+    <p v-else-if="scriptNote" class="auth-message" role="status">{{ scriptNote }}</p>
 
     <section v-if="listError" class="empty-box error" role="alert">
       <h2>加载失败</h2>
@@ -183,6 +556,7 @@ onMounted(loadMedia)
             :src="playbackUrl"
             controls
             playsinline
+            @loadedmetadata="onLoadedMetadata"
             @error="playbackError = '视频加载失败'"
           ></video>
           <div v-else class="nar-placeholder">
@@ -234,10 +608,16 @@ onMounted(loadMedia)
       <section class="card script-card">
         <div class="script-head">
           <h2>时间码分镜脚本</h2>
-          <span class="mono script-meta">{{ segments.length }} 段落 · {{ totalChars }} 字</span>
+          <span class="mono script-meta">
+            {{ generating ? 'AI 生成中…' : `${segments.length} 段落 · ${totalChars} 字` }}
+          </span>
         </div>
 
-        <div v-if="segments.length === 0" class="script-empty">
+        <div v-if="segments.length === 0 && generating" class="script-empty">
+          <p>正在生成解说脚本…</p>
+        </div>
+
+        <div v-else-if="segments.length === 0" class="script-empty">
           <p>暂无解说分段</p>
           <button class="btn-ghost" type="button" @click="addSegment">添加分段</button>
         </div>
@@ -251,12 +631,13 @@ onMounted(loadMedia)
           >
             <div class="script-item-head">
               <span class="mono script-time">{{ formatClock(seg.startSec) }} – {{ formatClock(seg.endSec) }}</span>
-              <button class="script-remove" type="button" aria-label="删除段落" @click.stop="removeSegment(seg.id)">×</button>
+              <button class="script-remove" type="button" :disabled="generating" aria-label="删除段落" @click.stop="removeSegment(seg.id)">×</button>
             </div>
             <textarea
               v-model="seg.text"
               rows="2"
               placeholder="输入该时间段的解说文案…"
+              :disabled="generating"
               @focus="activeSegmentId = seg.id"
             ></textarea>
           </div>

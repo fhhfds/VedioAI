@@ -3,6 +3,16 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
 import { AuthApiError } from '@/api/auth'
+import {
+  createHighlightExport,
+  downloadHighlightExport,
+  fetchHighlightExport,
+  fetchHighlightSet,
+  saveHighlightSet,
+  type HighlightExport,
+  type HighlightItem,
+  type HighlightStatus,
+} from '@/api/highlights'
 import { fetchMediaList, fetchPlaybackTicket, type MediaSummary } from '@/api/media'
 
 interface HighlightMarker {
@@ -30,6 +40,15 @@ const duration = ref(0)
 
 const markers = ref<HighlightMarker[]>([])
 const notice = ref('')
+const revision = ref(0)
+const setLoaded = ref(false)
+const saving = ref(false)
+const saveError = ref('')
+const savedSignature = ref('')
+const exportStatus = ref<'IDLE' | HighlightExport['status']>('IDLE')
+const exportId = ref('')
+const exportFileName = ref('')
+const exportError = ref('')
 
 const selectedMedia = computed(() =>
   mediaList.value.find((item) => item.mediaId === selectedMediaId.value) ?? null,
@@ -52,6 +71,12 @@ const activeMarker = computed(() =>
     (item) => item.status !== 'rejected' && currentTime.value >= item.startSec && currentTime.value <= item.endSec,
   ) ?? null,
 )
+const dirty = computed(() =>
+  setLoaded.value && signature(markers.value) !== savedSignature.value,
+)
+const exporting = computed(() =>
+  exportStatus.value === 'QUEUED' || exportStatus.value === 'RUNNING',
+)
 
 const rulerTicks = computed(() => {
   const total = effectiveDuration.value
@@ -65,6 +90,11 @@ const waveformBars = Array.from({ length: 84 }, (_, idx) => {
 })
 
 let ticketSequence = 0
+let setSequence = 0
+let saveTimer: number | undefined
+let saveInFlight: Promise<boolean> | null = null
+let exportTimer: number | undefined
+let exportSequence = 0
 
 async function loadMedia() {
   loadingList.value = true
@@ -97,8 +127,6 @@ async function loadTicket(mediaId: string) {
   playing.value = false
   currentTime.value = 0
   duration.value = 0
-  markers.value = []
-  notice.value = ''
   if (!mediaId) return
 
   playbackLoading.value = true
@@ -115,8 +143,190 @@ async function loadTicket(mediaId: string) {
 }
 
 watch(selectedMediaId, (id) => {
+  cancelSaveTimer()
+  resetExport()
   void loadTicket(id)
+  void loadHighlights(id)
 })
+
+watch(markers, () => {
+  if (!setLoaded.value) return
+  cancelSaveTimer()
+  saveTimer = window.setTimeout(() => {
+    void saveMarkers()
+  }, 800)
+}, { deep: true })
+
+async function loadHighlights(mediaId: string) {
+  const seq = ++setSequence
+  cancelSaveTimer()
+  revision.value = 0
+  markers.value = []
+  setLoaded.value = false
+  savedSignature.value = ''
+  saveError.value = ''
+  notice.value = ''
+  if (!mediaId) return
+
+  try {
+    const view = await fetchHighlightSet(mediaId)
+    if (seq !== setSequence || mediaId !== selectedMediaId.value) return
+    revision.value = view.revision
+    markers.value = view.items.map(toMarker)
+    savedSignature.value = signature(markers.value)
+    setLoaded.value = true
+  } catch (error) {
+    if (seq !== setSequence) return
+    saveError.value = error instanceof AuthApiError ? error.message : '无法加载高光打点'
+  }
+}
+
+function cancelSaveTimer() {
+  if (saveTimer !== undefined) {
+    window.clearTimeout(saveTimer)
+    saveTimer = undefined
+  }
+}
+
+async function saveMarkers(): Promise<boolean> {
+  if (!selectedMediaId.value || !setLoaded.value || !dirty.value) {
+    return setLoaded.value
+  }
+  if (saveInFlight) return saveInFlight
+
+  const mediaId = selectedMediaId.value
+  const before = signature(markers.value)
+  saveInFlight = (async () => {
+    saving.value = true
+    saveError.value = ''
+    try {
+      const view = await saveHighlightSet(
+        mediaId,
+        revision.value,
+        markers.value.map(toApiItem),
+      )
+      if (mediaId !== selectedMediaId.value) return false
+      revision.value = view.revision
+      markers.value = view.items.map(toMarker)
+      savedSignature.value = signature(markers.value)
+      notice.value = '已保存'
+      return true
+    } catch (error) {
+      if (mediaId !== selectedMediaId.value) return false
+      saveError.value = error instanceof AuthApiError ? error.message : '保存失败'
+      return false
+    } finally {
+      saving.value = false
+      saveInFlight = null
+      if (before !== signature(markers.value)) {
+        cancelSaveTimer()
+        saveTimer = window.setTimeout(() => {
+          void saveMarkers()
+        }, 500)
+      }
+    }
+  })()
+  return saveInFlight
+}
+
+async function requestExport() {
+  if (!selectedMediaId.value || acceptedCount.value === 0) return
+  const saved = await saveMarkers()
+  if (!saved) return
+  const mediaId = selectedMediaId.value
+  if (!mediaId) return
+
+  resetExport()
+  exportStatus.value = 'QUEUED'
+  try {
+    const job = await createHighlightExport(mediaId, revision.value)
+    if (mediaId !== selectedMediaId.value) return
+    exportId.value = job.exportId
+    exportFileName.value = job.fileName ?? ''
+    exportStatus.value = job.status
+    pollExport(job.exportId)
+  } catch (error) {
+    exportStatus.value = 'FAILED'
+    exportError.value = error instanceof AuthApiError ? error.message : '导出失败'
+  }
+}
+
+function pollExport(id: string) {
+  const seq = ++exportSequence
+  const tick = async () => {
+    if (seq !== exportSequence) return
+    try {
+      const job = await fetchHighlightExport(id)
+      if (seq !== exportSequence) return
+      exportStatus.value = job.status
+      exportFileName.value = job.fileName ?? ''
+      if (job.status === 'QUEUED' || job.status === 'RUNNING') {
+        exportTimer = window.setTimeout(tick, 2000)
+      } else if (job.status === 'SUCCEEDED') {
+        notice.value = `已导出 ${job.itemCount} 个高光片段`
+      } else {
+        exportError.value = job.failureMessage || '导出失败'
+      }
+    } catch (error) {
+      if (seq !== exportSequence) return
+      exportStatus.value = 'FAILED'
+      exportError.value = error instanceof AuthApiError ? error.message : '无法读取导出进度'
+    }
+  }
+  void tick()
+}
+
+function resetExport() {
+  exportSequence += 1
+  if (exportTimer !== undefined) {
+    window.clearTimeout(exportTimer)
+    exportTimer = undefined
+  }
+  exportStatus.value = 'IDLE'
+  exportId.value = ''
+  exportFileName.value = ''
+  exportError.value = ''
+}
+
+async function downloadExport() {
+  if (!exportId.value) return
+  try {
+    await downloadHighlightExport(exportId.value, exportFileName.value)
+    notice.value = '已开始下载'
+  } catch (error) {
+    exportError.value = error instanceof AuthApiError ? error.message : '下载失败'
+  }
+}
+
+function toMarker(item: HighlightItem): HighlightMarker {
+  return {
+    id: item.itemId,
+    startSec: item.startMs / 1000,
+    endSec: item.endMs / 1000,
+    title: item.title,
+    status: item.status.toLowerCase() as HighlightMarker['status'],
+  }
+}
+
+function toApiItem(item: HighlightMarker): HighlightItem {
+  return {
+    itemId: item.id,
+    startMs: Math.round(item.startSec * 1000),
+    endMs: Math.round(item.endSec * 1000),
+    title: item.title.trim() || '未命名片段',
+    status: item.status.toUpperCase() as HighlightStatus,
+  }
+}
+
+function signature(items: HighlightMarker[]) {
+  return JSON.stringify(items.map((item) => [
+    item.id,
+    Math.round(item.startSec * 1000),
+    Math.round(item.endSec * 1000),
+    item.title,
+    item.status,
+  ]))
+}
 
 function onTimeUpdate() {
   if (!videoRef.value) return
@@ -184,9 +394,6 @@ function removeMarker(id: string) {
   markers.value = markers.value.filter((item) => item.id !== id)
 }
 
-function requestExport() {
-  notice.value = '高光成片导出接口待后端接入，当前打点保留在本页会话中。'
-}
 
 function onKeydown(event: KeyboardEvent) {
   const tag = (document.activeElement as HTMLElement | null)?.tagName
@@ -223,6 +430,10 @@ onMounted(() => {
 
 onUnmounted(() => {
   document.removeEventListener('keydown', onKeydown)
+  setSequence += 1
+  ticketSequence += 1
+  cancelSaveTimer()
+  resetExport()
 })
 </script>
 
@@ -240,13 +451,38 @@ onUnmounted(() => {
           <span class="amber-dot" aria-hidden="true"></span>
           当前位置打点
         </button>
-        <button class="primary" type="button" :disabled="acceptedCount === 0" @click="requestExport">
-          导出已采纳片段 ({{ acceptedCount }})
+        <button
+          class="btn-ghost"
+          type="button"
+          :disabled="!setLoaded || saving || !dirty"
+          @click="saveMarkers"
+        >
+          {{ saving ? '保存中…' : dirty ? '保存' : '已保存' }}
+        </button>
+        <button
+          v-if="exportStatus === 'SUCCEEDED'"
+          class="primary"
+          type="button"
+          @click="downloadExport"
+        >
+          下载导出 ZIP
+        </button>
+        <button
+          v-else
+          class="primary"
+          type="button"
+          :disabled="acceptedCount === 0 || exporting"
+          @click="requestExport"
+        >
+          {{ exporting ? '导出中…' : `导出已采纳片段 (${acceptedCount})` }}
         </button>
       </div>
     </header>
 
-    <p v-if="notice" class="auth-message" role="status">{{ notice }}</p>
+    <p v-if="saveError || exportError" class="auth-message auth-field-error" role="alert">
+      {{ saveError || exportError }}
+    </p>
+    <p v-else-if="notice" class="auth-message" role="status">{{ notice }}</p>
 
     <section v-if="listError" class="empty-box error" role="alert">
       <h2>加载失败</h2>
