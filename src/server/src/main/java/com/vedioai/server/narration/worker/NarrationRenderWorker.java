@@ -1,0 +1,245 @@
+package com.vedioai.server.narration.worker;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.vedioai.server.media.storage.FileStore;
+import com.vedioai.server.narration.config.NarrationProperties;
+import com.vedioai.server.narration.domain.NarrationSegment;
+import com.vedioai.server.narration.domain.NarrationVoice;
+import com.vedioai.server.narration.repository.NarrationRepository;
+import com.vedioai.server.narration.repository.NarrationRepository.RenderJob;
+import com.vedioai.server.narration.tts.NarrationTts;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+@Component
+public class NarrationRenderWorker {
+
+    private static final Logger log = LoggerFactory.getLogger(NarrationRenderWorker.class);
+
+    private final NarrationRepository repository;
+    private final NarrationTts tts;
+    private final NarrationProperties properties;
+    private final FileStore fileStore;
+    private final ObjectMapper objectMapper;
+    private final boolean workerEnabled;
+
+    public NarrationRenderWorker(
+            NarrationRepository repository,
+            NarrationTts tts,
+            NarrationProperties properties,
+            FileStore fileStore,
+            ObjectMapper objectMapper,
+            @Value("${vedioai.narration.worker-enabled:true}") boolean workerEnabled) {
+
+        this.repository = repository;
+        this.tts = tts;
+        this.properties = properties;
+        this.fileStore = fileStore;
+        this.objectMapper = objectMapper;
+        this.workerEnabled = workerEnabled;
+    }
+
+    @Scheduled(
+            fixedDelayString = "${vedioai.narration.worker-interval-ms:3000}",
+            initialDelayString = "3000")
+    public void scheduledRun() {
+        if (workerEnabled) {
+            runOnce();
+        }
+    }
+
+    public boolean runOnce() {
+        RenderJob job = repository.claimRender().orElse(null);
+        if (job == null) {
+            return false;
+        }
+
+        if (!"READY".equals(job.mediaStatus()) || job.objectKey() == null) {
+            repository.failRender(job, "MEDIA_NOT_READY", "素材尚未就绪");
+            return true;
+        }
+
+        Path workDir = null;
+        try {
+            Snapshot snapshot = objectMapper.readValue(job.snapshotJson(), Snapshot.class);
+            if (snapshot.segments() == null || snapshot.segments().isEmpty()) {
+                throw new IllegalStateException("解说脚本不能为空");
+            }
+            workDir = Files.createTempDirectory("vedioai-narration-");
+            String source = fileStore.readableSource(job.objectKey());
+            List<Path> voices = synthesize(job, snapshot, workDir);
+            repository.updateRenderStage(job, "MIXING");
+            Path output = workDir.resolve("narration.mp4");
+            mix(source, voices, snapshot, job.audioCodec(), output);
+
+            String objectKey = "exports/narration/" + job.renderUid() + ".mp4";
+            String fileName = "narration-" + job.mediaUid() + ".mp4";
+            try (var input = Files.newInputStream(output)) {
+                FileStore.StoredObject stored = fileStore.storeExport(
+                        objectKey, input, Files.size(output), "video/mp4");
+                repository.completeRender(job, stored.objectKey(), stored.sizeBytes(), fileName);
+            }
+            log.info("narration_render_succeeded renderId={} segments={}",
+                    job.renderUid(), snapshot.segments().size());
+            return true;
+        } catch (Exception exception) {
+            repository.failRender(job, "RENDER_FAILED", failureMessage(exception));
+            log.warn("narration_render_failed renderId={} type={}",
+                    job.renderUid(), exception.getClass().getSimpleName());
+            return true;
+        } finally {
+            if (workDir != null) {
+                deleteQuietly(workDir);
+            }
+        }
+    }
+
+    private List<Path> synthesize(RenderJob job, Snapshot snapshot, Path workDir) {
+        List<NarrationSegment> segments = snapshot.segments();
+        String voice = NarrationVoice.providerVoice(
+                snapshot.voice(), properties.getTtsModel());
+        List<Path> files = new ArrayList<>(segments.size());
+        for (int i = 0; i < segments.size(); i++) {
+            Path output = workDir.resolve(String.format(Locale.ROOT, "tts-%03d.mp3", i + 1));
+            tts.synthesize(segments.get(i).text(), voice, snapshot.speed(), output);
+            if (!Files.isRegularFile(output) || sizeQuietly(output) == 0) {
+                throw new IllegalStateException("TTS 返回空音频");
+            }
+            files.add(output);
+            repository.updateRenderStage(job, "TTS");
+        }
+        return files;
+    }
+
+    private void mix(
+            String source,
+            List<Path> voices,
+            Snapshot snapshot,
+            String audioCodec,
+            Path output) throws Exception {
+
+        List<String> command = new ArrayList<>();
+        command.add("ffmpeg");
+        command.add("-y");
+        command.add("-i");
+        command.add(source);
+        for (Path voice : voices) {
+            command.add("-i");
+            command.add(voice.toString());
+        }
+
+        List<String> filters = new ArrayList<>();
+        for (int i = 0; i < voices.size(); i++) {
+            long startMs = Math.max(0, snapshot.segments().get(i).startMs());
+            filters.add(String.format(
+                    Locale.ROOT,
+                    "[%d:a]adelay=%d:all=1[a%d]",
+                    i + 1,
+                    startMs,
+                    i + 1));
+        }
+
+        String narrationInput;
+        if (voices.size() == 1) {
+            narrationInput = "[a1]";
+        } else {
+            StringBuilder mix = new StringBuilder();
+            for (int i = 1; i <= voices.size(); i++) {
+                mix.append("[a").append(i).append(']');
+            }
+            mix.append("amix=inputs=").append(voices.size())
+                    .append(":duration=longest:normalize=0[narr]");
+            filters.add(mix.toString());
+            narrationInput = "[narr]";
+        }
+
+        String outputLabel = "[aout]";
+        if (audioCodec != null && !audioCodec.isBlank()) {
+            filters.add(String.format(
+                    Locale.ROOT,
+                    "[0:a]volume=%ddB[orig]",
+                    snapshot.duckingDb()));
+            filters.add("[orig]" + narrationInput
+                    + "amix=inputs=2:duration=first:normalize=0" + outputLabel);
+        } else {
+            outputLabel = narrationInput;
+        }
+
+        command.add("-filter_complex");
+        command.add(String.join(";", filters));
+        command.add("-map");
+        command.add("0:v:0");
+        command.add("-map");
+        command.add(outputLabel);
+        command.add("-c:v");
+        command.add("copy");
+        command.add("-c:a");
+        command.add("aac");
+        command.add("-b:a");
+        command.add("192k");
+        command.add("-movflags");
+        command.add("+faststart");
+        command.add("-shortest");
+        command.add(output.toString());
+
+        Process process = new ProcessBuilder(command)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start();
+        if (!process.waitFor(20, TimeUnit.MINUTES) || process.exitValue() != 0) {
+            process.destroyForcibly();
+            throw new IllegalStateException("成片合成失败");
+        }
+    }
+
+    private static long sizeQuietly(Path path) {
+        try {
+            return Files.size(path);
+        } catch (IOException exception) {
+            return 0;
+        }
+    }
+
+    private static String failureMessage(Exception exception) {
+        String message = exception.getMessage();
+        if (message == null || message.isBlank()) {
+            return "解说成片生成失败";
+        }
+        return message.length() > 500 ? message.substring(0, 500) : message;
+    }
+
+    private static void deleteQuietly(Path root) {
+        try (Stream<Path> paths = Files.walk(root)) {
+            paths.sorted(Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException ignored) {
+                    // Best-effort temporary directory cleanup.
+                }
+            });
+        } catch (IOException ignored) {
+            // Best-effort temporary directory cleanup.
+        }
+    }
+
+    public record Snapshot(
+            String voice,
+            double speed,
+            int duckingDb,
+            List<NarrationSegment> segments) {
+    }
+}

@@ -57,6 +57,19 @@ public final class TestAccountClient {
         return request("GET", path, null, false);
     }
 
+    public BinaryResponse getBytes(String path) throws Exception {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(base + path))
+                .timeout(Duration.ofSeconds(30))
+                .GET();
+        if (cookie != null) {
+            builder.header("Cookie", cookie);
+        }
+        HttpResponse<byte[]> response = client.send(
+                builder.build(), HttpResponse.BodyHandlers.ofByteArray());
+        storeSessionCookie(response.headers().allValues("set-cookie"));
+        return new BinaryResponse(response.statusCode(), response.body());
+    }
+
     public Response patch(String path, String body) throws Exception {
         return request("PATCH", path, body, true);
     }
@@ -181,5 +194,8 @@ public final class TestAccountClient {
     }
 
     public record Response(int status, String body, List<String> setCookies) {
+    }
+
+    public record BinaryResponse(int status, byte[] body) {
     }
 }

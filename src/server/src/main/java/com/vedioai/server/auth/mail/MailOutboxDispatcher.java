@@ -81,8 +81,9 @@ public class MailOutboxDispatcher {
             return true;
         } catch (RuntimeException exception) {
             markFailed(claimed);
-            log.warn("mail_dispatch_failed id={} attempt={} type={}",
-                    claimed.id(), claimed.attemptNo(), exception.getClass().getSimpleName());
+            log.warn("mail_dispatch_failed id={} attempt={} type={} message={}",
+                    claimed.id(), claimed.attemptNo(),
+                    exception.getClass().getSimpleName(), exception.getMessage());
             return false;
         }
     }

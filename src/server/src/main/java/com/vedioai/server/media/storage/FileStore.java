@@ -24,6 +24,12 @@ public interface FileStore {
      */
     String readableSource(String objectKey) throws IOException;
 
+    StoredObject storeExport(
+            String objectKey,
+            InputStream input,
+            long expectedBytes,
+            String contentType) throws IOException;
+
     InputStream openRange(String objectKey, long offset, long length) throws IOException;
 
     boolean delete(String objectKey);

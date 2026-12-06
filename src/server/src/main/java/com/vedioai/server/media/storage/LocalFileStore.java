@@ -133,6 +133,39 @@ public class LocalFileStore implements FileStore {
     }
 
     @Override
+    public StoredObject storeExport(
+            String objectKey,
+            InputStream input,
+            long expectedBytes,
+            String contentType) throws IOException {
+
+        Path target = resolve(objectKey);
+        Files.createDirectories(target.getParent());
+        MessageDigest digest = sha256();
+        long count = 0;
+        try (DigestOutputStream output = new DigestOutputStream(
+                Files.newOutputStream(target), digest)) {
+            byte[] buffer = new byte[BUFFER_SIZE];
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                count += read;
+                if (count > expectedBytes) {
+                    throw new IOException("export exceeds declared size");
+                }
+                output.write(buffer, 0, read);
+            }
+        } catch (IOException | RuntimeException exception) {
+            Files.deleteIfExists(target);
+            throw exception;
+        }
+        if (count != expectedBytes) {
+            Files.deleteIfExists(target);
+            throw new IOException("export size mismatch");
+        }
+        return new StoredObject(objectKey, count, HexFormat.of().formatHex(digest.digest()));
+    }
+
+    @Override
     public String readableSource(String objectKey) {
         return resolve(objectKey).toAbsolutePath().toString();
     }

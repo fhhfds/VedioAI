@@ -117,6 +117,31 @@ public class MinioFileStore implements FileStore {
     }
 
     @Override
+    public StoredObject storeExport(
+            String objectKey,
+            InputStream input,
+            long expectedBytes,
+            String contentType) throws IOException {
+
+        MessageDigest digest = sha256();
+        try (DigestInputStream digestInput = new DigestInputStream(input, digest)) {
+            put(objectKey, digestInput, expectedBytes, contentType);
+            long actualSize = statSize(objectKey);
+            if (actualSize != expectedBytes) {
+                delete(objectKey);
+                throw new IOException("export object size mismatch");
+            }
+            return new StoredObject(
+                    objectKey,
+                    actualSize,
+                    HexFormat.of().formatHex(digest.digest()));
+        } catch (RuntimeException | IOException exception) {
+            delete(objectKey);
+            throw exception;
+        }
+    }
+
+    @Override
     public String readableSource(String objectKey) throws IOException {
         try {
             return client.getPresignedObjectUrl(
@@ -164,12 +189,18 @@ public class MinioFileStore implements FileStore {
     }
 
     private void put(String objectKey, InputStream input, long size) throws IOException {
+        put(objectKey, input, size, "application/octet-stream");
+    }
+
+    private void put(String objectKey, InputStream input, long size, String contentType)
+            throws IOException {
+
         try {
             client.putObject(PutObjectArgs.builder()
                     .bucket(bucket)
                     .object(objectKey)
                     .stream(input, size, -1)
-                    .contentType("application/octet-stream")
+                    .contentType(contentType)
                     .build());
         } catch (Exception exception) {
             throw new IOException("unable to store media object", exception);
