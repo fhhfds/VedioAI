@@ -20,6 +20,7 @@ import java.util.zip.ZipOutputStream;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.vedioai.server.artifact.service.ArtifactService;
 import com.vedioai.server.highlight.domain.HighlightItem;
 import com.vedioai.server.highlight.repository.HighlightRepository;
 import com.vedioai.server.highlight.repository.HighlightRepository.ExportJob;
@@ -39,17 +40,20 @@ public class HighlightExportWorker {
 
     private final HighlightRepository repository;
     private final FileStore fileStore;
+    private final ArtifactService artifactService;
     private final ObjectMapper objectMapper;
     private final boolean workerEnabled;
 
     public HighlightExportWorker(
             HighlightRepository repository,
             FileStore fileStore,
+            ArtifactService artifactService,
             ObjectMapper objectMapper,
             @Value("${vedioai.highlight.worker-enabled:true}") boolean workerEnabled) {
 
         this.repository = repository;
         this.fileStore = fileStore;
+        this.artifactService = artifactService;
         this.objectMapper = objectMapper;
         this.workerEnabled = workerEnabled;
     }
@@ -85,6 +89,16 @@ public class HighlightExportWorker {
             try (var input = Files.newInputStream(result.zip())) {
                 FileStore.StoredObject stored = fileStore.storeExport(
                         objectKey, input, Files.size(result.zip()), "application/zip");
+                artifactService.register(
+                        job.ownerId(),
+                        job.mediaId(),
+                        "HIGHLIGHT_ZIP",
+                        "HIGHLIGHT_EXPORT",
+                        job.exportUid(),
+                        stored.objectKey(),
+                        "application/zip",
+                        result.fileName(),
+                        stored.sizeBytes());
                 repository.complete(job, stored.objectKey(), stored.sizeBytes(), result.fileName());
             }
             return true;

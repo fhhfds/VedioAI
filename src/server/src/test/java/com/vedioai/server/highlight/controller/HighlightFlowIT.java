@@ -1,6 +1,7 @@
 package com.vedioai.server.highlight.controller;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -16,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
+import com.vedioai.server.artifact.worker.ArtifactCleanupWorker;
 import com.vedioai.server.auth.controller.IdentityIntegrationTestBase;
 import com.vedioai.server.auth.controller.TestAccountClient;
 import com.vedioai.server.highlight.worker.HighlightExportWorker;
@@ -39,12 +41,16 @@ import org.springframework.jdbc.support.KeyHolder;
                 "vedioai.analysis.worker-enabled=false",
                 "vedioai.analysis.api-key=",
                 "vedioai.analysis.asr-enabled=false",
-                "vedioai.highlight.worker-enabled=false"
+                "vedioai.highlight.worker-enabled=false",
+                "vedioai.artifact.cleanup-enabled=false"
         })
 class HighlightFlowIT extends IdentityIntegrationTestBase {
 
     @Autowired
     private HighlightExportWorker highlightExportWorker;
+
+    @Autowired
+    private ArtifactCleanupWorker artifactCleanupWorker;
 
     @Value("${vedioai.media.storage-root}")
     private String storageRoot;
@@ -124,6 +130,70 @@ class HighlightFlowIT extends IdentityIntegrationTestBase {
         assertTrue(entries.contains("highlights.json"));
         assertTrue(entries.contains("clips/001.mp4"));
         assertTrue(entries.contains("clips/002.mp4"));
+
+        TestAccountClient.Response artifacts = client.get(
+                "/api/artifacts?kind=HIGHLIGHT_ZIP&mediaId=" + mediaId);
+        assertEquals(200, artifacts.status(), artifacts.body());
+        assertTrue(artifacts.body().contains("\"kind\":\"HIGHLIGHT_ZIP\""));
+        assertTrue(artifacts.body().contains("\"mediaId\":\"" + mediaId + "\""));
+        String artifactId = TestAccountClient.jsonString(artifacts.body(), "artifactId");
+        long artifactVersion = TestAccountClient.jsonLong(artifacts.body(), "version");
+        assertNotNull(artifactId);
+        Long artifactRowId = jdbcTemplate.queryForObject(
+                "SELECT id FROM artifact WHERE artifact_uid = ?",
+                Long.class,
+                artifactId);
+        String artifactObjectKey = jdbcTemplate.queryForObject(
+                "SELECT object_key FROM artifact WHERE artifact_uid = ?",
+                String.class,
+                artifactId);
+
+        TestAccountClient.BinaryResponse artifactDownload = client.getBytes(
+                "/api/artifacts/" + artifactId + "/download");
+        assertEquals(200, artifactDownload.status());
+        assertTrue(zipEntries(artifactDownload.body()).contains("highlights.csv"));
+
+        TestAccountClient.Response otherArtifacts = otherClient.get("/api/artifacts");
+        assertEquals(200, otherArtifacts.status(), otherArtifacts.body());
+        assertTrue(otherArtifacts.body().contains("\"total\":0"));
+
+        jdbcTemplate.update(
+                """
+                UPDATE artifact
+                SET retain_until = DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 1 DAY),
+                    cleanup_state = 'NONE', cleanup_next_run_at = NULL
+                WHERE id <> ?
+                """,
+                artifactRowId);
+        jdbcTemplate.update(
+                "UPDATE artifact SET retain_until = DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 1 MINUTE) "
+                        + "WHERE id = ?",
+                artifactRowId);
+        jdbcTemplate.update(
+                "INSERT INTO artifact_ref (artifact_id, ref_type, ref_id) "
+                        + "VALUES (?, 'PUBLISH', 'test-ref')",
+                artifactRowId);
+        assertFalse(artifactCleanupWorker.runOnce());
+        assertEquals("READY", jdbcTemplate.queryForObject(
+                "SELECT status FROM artifact WHERE id = ?", String.class, artifactRowId));
+        jdbcTemplate.update(
+                "DELETE FROM artifact_ref WHERE artifact_id = ?", artifactRowId);
+
+        assertEquals(409, client.delete(
+                "/api/artifacts/" + artifactId + "?expectedVersion=999").status());
+        assertEquals(204, client.delete(
+                "/api/artifacts/" + artifactId + "?expectedVersion=" + artifactVersion).status());
+        assertEquals(409, client.getBytes(
+                "/api/artifacts/" + artifactId + "/download").status());
+
+        assertTrue(artifactCleanupWorker.runOnce());
+        assertEquals("DELETED", jdbcTemplate.queryForObject(
+                "SELECT status FROM artifact WHERE id = ?", String.class, artifactRowId));
+        assertEquals("DONE", jdbcTemplate.queryForObject(
+                "SELECT cleanup_state FROM artifact WHERE id = ?",
+                String.class,
+                artifactRowId));
+        assertFalse(Files.exists(Path.of(storageRoot).resolve(artifactObjectKey)));
 
         assertEquals(404, otherClient.get("/api/highlights?mediaId=" + mediaId).status());
         assertEquals(404, otherClient.get("/api/highlights/exports/" + exportId).status());

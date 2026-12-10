@@ -41,7 +41,8 @@ import org.springframework.jdbc.support.KeyHolder;
                 "vedioai.analysis.api-key=",
                 "vedioai.analysis.asr-enabled=false",
                 "vedioai.highlight.worker-enabled=false",
-                "vedioai.narration.worker-enabled=false"
+                "vedioai.narration.worker-enabled=false",
+                "vedioai.artifact.cleanup-enabled=false"
         })
 @Import(NarrationFlowIT.FakeTtsConfig.class)
 class NarrationFlowIT extends IdentityIntegrationTestBase {
@@ -138,6 +139,12 @@ class NarrationFlowIT extends IdentityIntegrationTestBase {
                 "/api/narrations/renders/" + renderId + "/download");
         assertEquals(200, download.status());
         assertTrue(download.body().length > 1000);
+
+        TestAccountClient.Response artifacts = client.get(
+                "/api/artifacts?kind=NARRATION_MP4&mediaId=" + mediaId);
+        assertEquals(200, artifacts.status(), artifacts.body());
+        assertTrue(artifacts.body().contains("\"kind\":\"NARRATION_MP4\""));
+        assertTrue(artifacts.body().contains("\"sourceType\":\"NARRATION_RENDER\""));
 
         assertEquals(404, otherClient.get("/api/narrations/" + projectId).status());
         assertEquals(404, otherClient.get(

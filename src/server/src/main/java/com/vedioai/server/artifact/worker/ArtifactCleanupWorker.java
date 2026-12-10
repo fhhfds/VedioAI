@@ -1,0 +1,59 @@
+package com.vedioai.server.artifact.worker;
+
+import com.vedioai.server.artifact.config.ArtifactProperties;
+import com.vedioai.server.artifact.repository.ArtifactRepository;
+import com.vedioai.server.artifact.repository.ArtifactRepository.CleanupJob;
+import com.vedioai.server.media.storage.FileStore;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+@Component
+public class ArtifactCleanupWorker {
+
+    private static final Logger log = LoggerFactory.getLogger(ArtifactCleanupWorker.class);
+
+    private final ArtifactRepository repository;
+    private final FileStore fileStore;
+    private final ArtifactProperties properties;
+
+    public ArtifactCleanupWorker(
+            ArtifactRepository repository,
+            FileStore fileStore,
+            ArtifactProperties properties) {
+
+        this.repository = repository;
+        this.fileStore = fileStore;
+        this.properties = properties;
+    }
+
+    @Scheduled(
+            fixedDelayString = "${vedioai.artifact.cleanup-interval-ms:60000}",
+            initialDelayString = "10000")
+    public void scheduledRun() {
+        if (properties.isCleanupEnabled()) {
+            runOnce();
+        }
+    }
+
+    public boolean runOnce() {
+        CleanupJob job = repository.claimNext().orElse(null);
+        if (job == null) {
+            return false;
+        }
+
+        if (fileStore.delete(job.objectKey())) {
+            repository.markCleanupDone(job.id());
+            log.info("artifact_cleanup_succeeded artifactId={}", job.artifactUid());
+            return true;
+        }
+
+        int attempts = repository.cleanupAttempts(job.id());
+        repository.markCleanupFailed(job.id(), "对象删除失败", attempts);
+        log.warn("artifact_cleanup_failed artifactId={} attempts={}",
+                job.artifactUid(), attempts);
+        return true;
+    }
+}

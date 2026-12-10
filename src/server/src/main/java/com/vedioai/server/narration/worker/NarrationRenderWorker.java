@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.vedioai.server.artifact.service.ArtifactService;
 import com.vedioai.server.media.storage.FileStore;
 import com.vedioai.server.narration.config.NarrationProperties;
 import com.vedioai.server.narration.domain.NarrationSegment;
@@ -34,6 +35,7 @@ public class NarrationRenderWorker {
     private final NarrationTts tts;
     private final NarrationProperties properties;
     private final FileStore fileStore;
+    private final ArtifactService artifactService;
     private final ObjectMapper objectMapper;
     private final boolean workerEnabled;
 
@@ -42,6 +44,7 @@ public class NarrationRenderWorker {
             NarrationTts tts,
             NarrationProperties properties,
             FileStore fileStore,
+            ArtifactService artifactService,
             ObjectMapper objectMapper,
             @Value("${vedioai.narration.worker-enabled:true}") boolean workerEnabled) {
 
@@ -49,6 +52,7 @@ public class NarrationRenderWorker {
         this.tts = tts;
         this.properties = properties;
         this.fileStore = fileStore;
+        this.artifactService = artifactService;
         this.objectMapper = objectMapper;
         this.workerEnabled = workerEnabled;
     }
@@ -91,6 +95,16 @@ public class NarrationRenderWorker {
             try (var input = Files.newInputStream(output)) {
                 FileStore.StoredObject stored = fileStore.storeExport(
                         objectKey, input, Files.size(output), "video/mp4");
+                artifactService.register(
+                        job.ownerId(),
+                        job.mediaId(),
+                        "NARRATION_MP4",
+                        "NARRATION_RENDER",
+                        job.renderUid(),
+                        stored.objectKey(),
+                        "video/mp4",
+                        fileName,
+                        stored.sizeBytes());
                 repository.completeRender(job, stored.objectKey(), stored.sizeBytes(), fileName);
             }
             log.info("narration_render_succeeded renderId={} segments={}",
