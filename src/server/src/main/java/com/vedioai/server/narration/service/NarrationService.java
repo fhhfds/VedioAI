@@ -1,5 +1,7 @@
 package com.vedioai.server.narration.service;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -8,15 +10,21 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.vedioai.server.narration.config.NarrationProperties;
 import com.vedioai.server.narration.domain.NarrationMedia;
 import com.vedioai.server.narration.domain.NarrationSegment;
+import com.vedioai.server.narration.domain.NarrationVoice;
 import com.vedioai.server.narration.dto.NarrationProjectView;
 import com.vedioai.server.narration.dto.NarrationRenderView;
+import com.vedioai.server.narration.dto.NarrationRevisionView;
 import com.vedioai.server.narration.dto.NarrationSegmentView;
 import com.vedioai.server.narration.exception.NarrationApiException;
 import com.vedioai.server.narration.repository.NarrationRepository;
 import com.vedioai.server.narration.repository.NarrationRepository.ProjectRow;
 import com.vedioai.server.narration.repository.NarrationRepository.RenderRow;
+import com.vedioai.server.narration.repository.NarrationRepository.ScriptRevisionDetail;
+import com.vedioai.server.narration.repository.NarrationRepository.ScriptRevisionRow;
+import com.vedioai.server.narration.tts.NarrationTts;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -33,10 +41,19 @@ public class NarrationService {
 
     private final NarrationRepository repository;
     private final ObjectMapper objectMapper;
+    private final NarrationTts tts;
+    private final NarrationProperties properties;
 
-    public NarrationService(NarrationRepository repository, ObjectMapper objectMapper) {
+    public NarrationService(
+            NarrationRepository repository,
+            ObjectMapper objectMapper,
+            NarrationTts tts,
+            NarrationProperties properties) {
+
         this.repository = repository;
         this.objectMapper = objectMapper;
+        this.tts = tts;
+        this.properties = properties;
     }
 
     public NarrationProjectView get(String ownerId, String mediaId) {
@@ -98,38 +115,72 @@ public class NarrationService {
         return view(requireProject(ownerId, projectUid), ownerId);
     }
 
+    public List<NarrationRevisionView> listRevisions(String ownerId, String projectUid) {
+        ProjectRow project = requireProject(ownerId, projectUid);
+        long projectId = repository.projectId(ownerId, project.projectUid());
+        return repository.listScriptRevisions(projectId).stream()
+                .map(this::revisionView)
+                .toList();
+    }
+
+    public NarrationRevisionView createRevision(String ownerId, String projectUid) {
+        ProjectRow project = requireProject(ownerId, projectUid);
+        if ("QUEUED".equals(project.status()) || "GENERATING".equals(project.status())) {
+            throw new NarrationApiException(
+                    HttpStatus.CONFLICT, "GENERATION_IN_PROGRESS", "脚本正在生成中");
+        }
+        long projectId = repository.projectId(ownerId, project.projectUid());
+        if (repository.segments(projectId).isEmpty()) {
+            throw invalid("解说脚本不能为空");
+        }
+        String revisionUid = repository.createScriptRevision(projectId);
+        return revisionDetailView(revisionUid, ownerId);
+    }
+
+    public NarrationRevisionView getRevision(String ownerId, String revisionUid) {
+        return revisionDetailView(revisionUid, ownerId);
+    }
+
+    public NarrationRevisionView approveRevision(String ownerId, String revisionUid) {
+        if (!repository.approveScriptRevision(ownerId, revisionUid)) {
+            throw new NarrationApiException(
+                    HttpStatus.NOT_FOUND, "RESOURCE_NOT_FOUND", "解说版本不存在");
+        }
+        return revisionDetailView(revisionUid, ownerId);
+    }
+
     @Transactional
     public NarrationRenderView createRender(
             String ownerId,
             String projectUid,
-            long expectedRevision) {
+            String revisionUid) {
 
         ProjectRow project = requireProject(ownerId, projectUid);
         NarrationMedia media = requireMedia(ownerId, project.mediaUid());
-        if (!"READY".equals(project.status())) {
+        ScriptRevisionDetail revision = repository.findScriptRevision(ownerId, revisionUid)
+                .filter(item -> item.projectUid().equals(projectUid))
+                .orElseThrow(() -> new NarrationApiException(
+                        HttpStatus.NOT_FOUND, "RESOURCE_NOT_FOUND", "解说版本不存在"));
+        if (!"APPROVED".equals(revision.approvalStatus())) {
             throw new NarrationApiException(
-                    HttpStatus.CONFLICT, "SCRIPT_NOT_READY", "请先生成或保存解说脚本");
+                    HttpStatus.CONFLICT, "REVISION_NOT_APPROVED", "请先批准该解说版本");
         }
-        if (project.revision() != expectedRevision) {
-            throw conflict();
-        }
-        List<NarrationSegment> segments = repository.segments(
-                repository.projectId(ownerId, projectUid));
+        List<NarrationSegment> segments = repository.revisionSegments(revision.id());
         if (segments.isEmpty()) {
-            throw new NarrationApiException(
-                    HttpStatus.BAD_REQUEST, "INVALID_ARGUMENT", "解说脚本不能为空");
+            throw invalid("解说脚本不能为空");
         }
         try {
             String snapshot = objectMapper.writeValueAsString(Map.of(
-                    "voice", project.voice(),
-                    "speed", project.speed(),
-                    "duckingDb", project.duckingDb(),
+                    "voice", revision.voice(),
+                    "speed", revision.speed(),
+                    "duckingDb", revision.duckingDb(),
                     "segments", segments));
             String renderUid = repository.createRender(
                     ownerId,
-                    repository.projectId(ownerId, projectUid),
+                    revision.projectId(),
                     media.id(),
-                    project.revision(),
+                    revision.projectRevision(),
+                    revision.id(),
                     segments.size(),
                     snapshot,
                     "narration-" + media.mediaUid() + ".mp4");
@@ -138,6 +189,81 @@ public class NarrationService {
             throw exception;
         } catch (Exception exception) {
             throw new IllegalStateException("unable to create narration render", exception);
+        }
+    }
+
+    private NarrationRevisionView revisionDetailView(String revisionUid, String ownerId) {
+        ScriptRevisionDetail detail = repository.findScriptRevision(ownerId, revisionUid)
+                .orElseThrow(() -> new NarrationApiException(
+                        HttpStatus.NOT_FOUND, "RESOURCE_NOT_FOUND", "解说版本不存在"));
+        List<NarrationSegmentView> segments = repository.revisionSegments(detail.id()).stream()
+                .map(item -> new NarrationSegmentView(
+                        item.segmentId(), item.startMs(), item.endMs(), item.text()))
+                .toList();
+        return new NarrationRevisionView(
+                detail.revisionUid(),
+                detail.revisionNo(),
+                detail.approvalStatus(),
+                detail.approvedAt(),
+                detail.voice(),
+                detail.speed(),
+                detail.duckingDb(),
+                segments.size(),
+                segments,
+                detail.createdAt());
+    }
+
+    private NarrationRevisionView revisionView(ScriptRevisionRow row) {
+        return new NarrationRevisionView(
+                row.revisionUid(),
+                row.revisionNo(),
+                row.approvalStatus(),
+                row.approvedAt(),
+                row.voice(),
+                row.speed(),
+                row.duckingDb(),
+                row.segmentCount(),
+                List.of(),
+                row.createdAt());
+    }
+
+    public byte[] preview(
+            String ownerId,
+            String projectUid,
+            String segmentId,
+            String text,
+            String voice,
+            double speed) {
+
+        requireProject(ownerId, projectUid);
+        String normalizedText = text == null ? "" : text.trim();
+        if (normalizedText.isEmpty() || normalizedText.length() > MAX_SEGMENT_CHARS) {
+            throw invalid("试听文案长度必须为 1–" + MAX_SEGMENT_CHARS + " 个字符");
+        }
+        String checkedVoice = VOICES.contains(voice) ? voice : "doc";
+        double checkedSpeed = Math.max(0.80, Math.min(1.40, speed));
+        Path output = null;
+        try {
+            output = Files.createTempFile("vedioai-preview-", ".mp3");
+            tts.synthesize(
+                    normalizedText,
+                    NarrationVoice.providerVoice(checkedVoice, properties.getTtsModel()),
+                    checkedSpeed,
+                    output);
+            return Files.readAllBytes(output);
+        } catch (NarrationApiException exception) {
+            throw exception;
+        } catch (Exception exception) {
+            throw new NarrationApiException(
+                    HttpStatus.BAD_GATEWAY, "TTS_FAILED", "配音试听失败");
+        } finally {
+            if (output != null) {
+                try {
+                    Files.deleteIfExists(output);
+                } catch (Exception ignored) {
+                    // Best-effort temporary file cleanup.
+                }
+            }
         }
     }
 

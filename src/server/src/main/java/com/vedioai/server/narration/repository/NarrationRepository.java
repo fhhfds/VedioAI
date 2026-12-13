@@ -1,7 +1,9 @@
 package com.vedioai.server.narration.repository;
 
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
@@ -12,6 +14,8 @@ import com.vedioai.server.narration.domain.NarrationMedia;
 import com.vedioai.server.narration.domain.NarrationSegment;
 
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -316,11 +320,153 @@ public class NarrationRepository {
         return rows.stream().findFirst();
     }
 
+    @Transactional
+    public String createScriptRevision(long projectId) {
+        Integer max = jdbcTemplate.queryForObject(
+                "SELECT COALESCE(MAX(revision_no), 0) FROM narration_script_revision WHERE project_id = ?",
+                Integer.class,
+                projectId);
+        int revisionNo = (max == null ? 0 : max) + 1;
+        String revisionUid = "nrev_" + UUID.randomUUID().toString().replace("-", "");
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        jdbcTemplate.update(connection -> {
+            PreparedStatement statement = connection.prepareStatement(
+                    """
+                    INSERT INTO narration_script_revision
+                        (revision_uid, project_id, revision_no, project_revision,
+                         voice, speed, ducking_db, source, note)
+                    SELECT ?, id, ?, revision, voice, speed, ducking_db,
+                           script_source, script_note
+                    FROM narration_project
+                    WHERE id = ?
+                    """,
+                    Statement.RETURN_GENERATED_KEYS);
+            statement.setString(1, revisionUid);
+            statement.setInt(2, revisionNo);
+            statement.setLong(3, projectId);
+            return statement;
+        }, keyHolder);
+        Number key = keyHolder.getKey();
+        if (key == null) {
+            throw new IllegalStateException("narration revision id was not generated");
+        }
+        jdbcTemplate.update(
+                """
+                INSERT INTO narration_script_revision_segment
+                    (revision_id, segment_uid, start_ms, end_ms, text)
+                SELECT ?, segment_uid, start_ms, end_ms, text
+                FROM narration_segment
+                WHERE project_id = ?
+                """,
+                key.longValue(),
+                projectId);
+        return revisionUid;
+    }
+
+    public List<ScriptRevisionRow> listScriptRevisions(long projectId) {
+        return jdbcTemplate.query(
+                """
+                SELECT r.revision_uid, r.revision_no, r.voice, r.speed, r.ducking_db,
+                       r.source, r.note, r.approval_status, r.approved_at, r.created_at,
+                       (SELECT COUNT(*) FROM narration_script_revision_segment s
+                        WHERE s.revision_id = r.id) AS segment_count
+                FROM narration_script_revision r
+                WHERE r.project_id = ?
+                ORDER BY r.revision_no DESC
+                """,
+                (rs, rowNum) -> new ScriptRevisionRow(
+                        rs.getString("revision_uid"),
+                        rs.getInt("revision_no"),
+                        rs.getString("voice"),
+                        rs.getBigDecimal("speed").doubleValue(),
+                        rs.getInt("ducking_db"),
+                        rs.getString("source"),
+                        rs.getString("note"),
+                        rs.getString("approval_status"),
+                        nullableInstant(rs.getTimestamp("approved_at")),
+                        rs.getInt("segment_count"),
+                        instant(rs.getTimestamp("created_at"))),
+                projectId);
+    }
+
+    public Optional<ScriptRevisionDetail> findScriptRevision(
+            String ownerId,
+            String revisionUid) {
+
+        List<ScriptRevisionDetail> rows = jdbcTemplate.query(
+                """
+                SELECT r.id, r.project_id, p.project_uid, r.revision_uid, r.revision_no,
+                       r.project_revision, r.voice, r.speed, r.ducking_db, r.source, r.note,
+                       r.approval_status, r.approved_at, r.created_at
+                FROM narration_script_revision r
+                JOIN narration_project p ON p.id = r.project_id
+                WHERE p.owner_id = ? AND r.revision_uid = ?
+                """,
+                (rs, rowNum) -> new ScriptRevisionDetail(
+                        rs.getLong("id"),
+                        rs.getLong("project_id"),
+                        rs.getString("project_uid"),
+                        rs.getString("revision_uid"),
+                        rs.getInt("revision_no"),
+                        rs.getLong("project_revision"),
+                        rs.getString("voice"),
+                        rs.getBigDecimal("speed").doubleValue(),
+                        rs.getInt("ducking_db"),
+                        rs.getString("source"),
+                        rs.getString("note"),
+                        rs.getString("approval_status"),
+                        nullableInstant(rs.getTimestamp("approved_at")),
+                        instant(rs.getTimestamp("created_at"))),
+                ownerId,
+                revisionUid);
+        return rows.stream().findFirst();
+    }
+
+    public List<NarrationSegment> revisionSegments(long revisionId) {
+        return jdbcTemplate.query(
+                """
+                SELECT segment_uid, start_ms, end_ms, text
+                FROM narration_script_revision_segment
+                WHERE revision_id = ?
+                ORDER BY start_ms, id
+                """,
+                (rs, rowNum) -> new NarrationSegment(
+                        rs.getString("segment_uid"),
+                        rs.getLong("start_ms"),
+                        rs.getLong("end_ms"),
+                        rs.getString("text")),
+                revisionId);
+    }
+
+    @Transactional
+    public boolean approveScriptRevision(String ownerId, String revisionUid) {
+        Optional<ScriptRevisionDetail> found = findScriptRevision(ownerId, revisionUid);
+        if (found.isEmpty()) {
+            return false;
+        }
+        ScriptRevisionDetail revision = found.get();
+        jdbcTemplate.update(
+                """
+                UPDATE narration_script_revision
+                SET approval_status = 'REVOKED', approved_at = NULL
+                WHERE project_id = ? AND approval_status = 'APPROVED'
+                """,
+                revision.projectId());
+        return jdbcTemplate.update(
+                """
+                UPDATE narration_script_revision
+                SET approval_status = 'APPROVED', approved_at = UTC_TIMESTAMP(3)
+                WHERE id = ?
+                """,
+                revision.id()) == 1;
+    }
+
     public String createRender(
             String ownerId,
             long projectId,
             long mediaId,
             long revision,
+            Long scriptRevisionId,
             int segmentCount,
             String snapshotJson,
             String fileName) {
@@ -330,14 +476,16 @@ public class NarrationRepository {
                 """
                 INSERT INTO narration_render
                     (render_uid, owner_id, project_id, media_id, project_revision,
-                     segment_count, snapshot_json, file_name, status, stage)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', 'QUEUED')
+                     script_revision_id, segment_count, snapshot_json, file_name,
+                     status, stage)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', 'QUEUED')
                 """,
                 renderUid,
                 ownerId,
                 projectId,
                 mediaId,
                 revision,
+                scriptRevisionId,
                 segmentCount,
                 snapshotJson,
                 fileName);
@@ -569,6 +717,10 @@ public class NarrationRepository {
         return timestamp == null ? Instant.EPOCH.toString() : timestamp.toInstant().toString();
     }
 
+    private static String nullableInstant(Timestamp timestamp) {
+        return timestamp == null ? null : timestamp.toInstant().toString();
+    }
+
     public record ProjectRow(
             String projectUid,
             String mediaUid,
@@ -603,6 +755,37 @@ public class NarrationRepository {
     }
 
     public record AnalysisContext(String transcript, String summary) {
+    }
+
+    public record ScriptRevisionRow(
+            String revisionUid,
+            int revisionNo,
+            String voice,
+            double speed,
+            int duckingDb,
+            String source,
+            String note,
+            String approvalStatus,
+            String approvedAt,
+            int segmentCount,
+            String createdAt) {
+    }
+
+    public record ScriptRevisionDetail(
+            long id,
+            long projectId,
+            String projectUid,
+            String revisionUid,
+            int revisionNo,
+            long projectRevision,
+            String voice,
+            double speed,
+            int duckingDb,
+            String source,
+            String note,
+            String approvalStatus,
+            String approvedAt,
+            String createdAt) {
     }
 
     public record RenderRow(

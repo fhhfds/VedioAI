@@ -4,21 +4,31 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.vedioai.server.highlight.domain.HighlightCandidate;
 import com.vedioai.server.highlight.domain.HighlightItem;
 import com.vedioai.server.highlight.domain.HighlightMedia;
+import com.vedioai.server.highlight.dto.HighlightCandidateApplyView;
+import com.vedioai.server.highlight.dto.HighlightCandidateJobView;
 import com.vedioai.server.highlight.dto.HighlightExportView;
 import com.vedioai.server.highlight.dto.HighlightItemView;
+import com.vedioai.server.highlight.dto.HighlightRestoreView;
+import com.vedioai.server.highlight.dto.HighlightRevisionView;
 import com.vedioai.server.highlight.dto.HighlightSetView;
 import com.vedioai.server.highlight.exception.HighlightApiException;
 import com.vedioai.server.highlight.repository.HighlightRepository;
+import com.vedioai.server.highlight.repository.HighlightRepository.CandidateJobRow;
 import com.vedioai.server.highlight.repository.HighlightRepository.ExportRow;
+import com.vedioai.server.highlight.repository.HighlightRepository.RevisionDetail;
 import com.vedioai.server.highlight.repository.HighlightRepository.SetRow;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -84,6 +94,177 @@ public class HighlightService {
     }
 
     @Transactional
+    public List<HighlightRevisionView> listRevisions(String ownerId, String mediaId) {
+        HighlightMedia media = requireMedia(ownerId, mediaId);
+        SetRow set = repository.findSet(ownerId, media.id()).orElse(null);
+        if (set == null) {
+            return List.of();
+        }
+        return repository.listRevisions(set.id()).stream()
+                .map(row -> new HighlightRevisionView(
+                        row.revisionUid(),
+                        row.revisionNo(),
+                        row.itemCount(),
+                        List.of(),
+                        row.createdAt()))
+                .toList();
+    }
+
+    public HighlightRevisionView createRevision(String ownerId, String mediaId) {
+        HighlightMedia media = requireMedia(ownerId, mediaId);
+        SetRow set = repository.findSet(ownerId, media.id())
+                .orElseThrow(() -> invalid("还没有可保存的高光打点"));
+        if (repository.items(set.id()).isEmpty()) {
+            throw invalid("高光打点不能为空");
+        }
+        String revisionUid = repository.createRevision(set.id());
+        return revisionDetailView(ownerId, revisionUid);
+    }
+
+    public HighlightRevisionView getRevision(String ownerId, String revisionUid) {
+        return revisionDetailView(ownerId, revisionUid);
+    }
+
+    @Transactional
+    public HighlightRestoreView restoreRevision(
+            String ownerId,
+            String revisionUid,
+            long expectedRevision) {
+
+        RevisionDetail revision = repository.findRevision(ownerId, revisionUid)
+                .orElseThrow(() -> new HighlightApiException(
+                        HttpStatus.NOT_FOUND, "RESOURCE_NOT_FOUND", "高光版本不存在"));
+        HighlightMedia media = requireMedia(ownerId, revision.mediaUid());
+        SetRow set = repository.findSet(ownerId, media.id())
+                .orElseThrow(() -> conflict());
+        if (set.revision() != expectedRevision) {
+            throw conflict();
+        }
+        List<HighlightItem> items = repository.revisionItems(revision.id());
+        if (items.isEmpty()) {
+            throw invalid("高光版本为空");
+        }
+        long newRevision = repository.replaceItems(set.id(), expectedRevision, items);
+        if (newRevision < 0) {
+            throw conflict();
+        }
+        return new HighlightRestoreView(new HighlightSetView(
+                media.mediaUid(),
+                newRevision,
+                items.stream().map(this::view).toList()));
+    }
+
+    private HighlightRevisionView revisionDetailView(String ownerId, String revisionUid) {
+        RevisionDetail detail = repository.findRevision(ownerId, revisionUid)
+                .orElseThrow(() -> new HighlightApiException(
+                        HttpStatus.NOT_FOUND, "RESOURCE_NOT_FOUND", "高光版本不存在"));
+        List<HighlightItemView> items = repository.revisionItems(detail.id()).stream()
+                .map(this::view)
+                .toList();
+        return new HighlightRevisionView(
+                detail.revisionUid(),
+                detail.revisionNo(),
+                items.size(),
+                items,
+                detail.createdAt());
+    }
+
+    public HighlightCandidateJobView createCandidateJob(
+            String ownerId,
+            String mediaId,
+            int requestedCount) {
+
+        if (requestedCount < 1 || requestedCount > 10) {
+            throw invalid("候选数量必须为 1–10");
+        }
+        HighlightMedia media = requireMedia(ownerId, mediaId);
+        if (!"READY".equals(media.status())) {
+            throw new HighlightApiException(
+                    HttpStatus.CONFLICT, "MEDIA_NOT_READY", "素材尚未就绪");
+        }
+        String jobUid = repository.createCandidateJob(
+                ownerId, media.id(), requestedCount);
+        return candidateView(repository.findCandidateJob(ownerId, jobUid).orElseThrow());
+    }
+
+    public HighlightCandidateJobView getCandidateJob(String ownerId, String jobUid) {
+        return candidateView(repository.findCandidateJob(ownerId, jobUid)
+                .orElseThrow(() -> new HighlightApiException(
+                        HttpStatus.NOT_FOUND, "RESOURCE_NOT_FOUND", "候选任务不存在")));
+    }
+
+    @Transactional
+    public HighlightCandidateApplyView applyCandidates(
+            String ownerId,
+            String jobUid,
+            long expectedRevision,
+            List<String> itemIds) {
+
+        CandidateJobRow job = repository.findCandidateJob(ownerId, jobUid)
+                .orElseThrow(() -> new HighlightApiException(
+                        HttpStatus.NOT_FOUND, "RESOURCE_NOT_FOUND", "候选任务不存在"));
+        if (!"SUCCEEDED".equals(job.status())) {
+            throw new HighlightApiException(
+                    HttpStatus.CONFLICT, "CANDIDATES_NOT_READY", "候选尚未生成完成");
+        }
+        if (itemIds == null || itemIds.isEmpty()) {
+            throw invalid("请选择要导入的候选");
+        }
+
+        Set<String> selectedIds = new HashSet<>(itemIds);
+        List<HighlightCandidate> selected = candidates(job.resultJson()).stream()
+                .filter(candidate -> selectedIds.contains(candidate.candidateId()))
+                .toList();
+        if (selected.isEmpty()) {
+            throw invalid("候选不存在");
+        }
+
+        HighlightMedia media = requireMedia(ownerId, job.mediaUid());
+        SetRow set = repository.findSet(ownerId, media.id()).orElse(null);
+        if (set == null) {
+            if (expectedRevision != 0) {
+                throw conflict();
+            }
+            set = repository.ensureSet(ownerId, media.id());
+        } else if (set.revision() != expectedRevision) {
+            throw conflict();
+        }
+
+        List<HighlightItem> merged = new ArrayList<>(repository.items(set.id()));
+        int added = 0;
+        int skipped = 0;
+        for (HighlightCandidate candidate : selected) {
+            if (merged.size() >= MAX_ITEMS
+                    || merged.stream().anyMatch(existing -> overlaps(existing, candidate))) {
+                skipped++;
+                continue;
+            }
+            merged.add(new HighlightItem(
+                    "hl_" + UUID.randomUUID().toString().replace("-", ""),
+                    candidate.startMs(),
+                    candidate.endMs(),
+                    candidate.title(),
+                    "PENDING"));
+            added++;
+        }
+        merged.sort((left, right) -> Long.compare(left.startMs(), right.startMs()));
+
+        long revision = expectedRevision;
+        if (added > 0) {
+            revision = repository.replaceItems(set.id(), expectedRevision, merged);
+            if (revision < 0) {
+                throw conflict();
+            }
+        }
+        return new HighlightCandidateApplyView(
+                new HighlightSetView(
+                        media.mediaUid(),
+                        revision,
+                        merged.stream().map(this::view).toList()),
+                added,
+                skipped);
+    }
+
     public HighlightExportView createExport(
             String ownerId,
             String mediaId,
@@ -186,6 +367,44 @@ public class HighlightService {
         }
         items.sort((left, right) -> Long.compare(left.startMs(), right.startMs()));
         return items;
+    }
+
+    private HighlightCandidateJobView candidateView(CandidateJobRow row) {
+        return new HighlightCandidateJobView(
+                row.jobUid(),
+                row.mediaUid(),
+                row.status(),
+                row.stage(),
+                row.requestedCount(),
+                row.actualCount(),
+                row.source(),
+                candidates(row.resultJson()),
+                row.failureCode(),
+                row.failureMessage(),
+                row.createdAt(),
+                row.updatedAt());
+    }
+
+    private List<HighlightCandidate> candidates(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.readValue(
+                    json,
+                    new TypeReference<List<HighlightCandidate>>() { });
+        } catch (Exception exception) {
+            return List.of();
+        }
+    }
+
+    private boolean overlaps(HighlightItem existing, HighlightCandidate candidate) {
+        long intersection = Math.max(0, Math.min(existing.endMs(), candidate.endMs())
+                - Math.max(existing.startMs(), candidate.startMs()));
+        long minLength = Math.min(
+                existing.endMs() - existing.startMs(),
+                candidate.endMs() - candidate.startMs());
+        return minLength > 0 && (double) intersection / minLength > 0.5;
     }
 
     private HighlightItemView view(HighlightItem item) {

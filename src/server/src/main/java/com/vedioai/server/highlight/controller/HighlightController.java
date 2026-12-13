@@ -9,7 +9,11 @@ import com.vedioai.server.common.identity.CurrentActor;
 import com.vedioai.server.common.identity.CurrentActorProvider;
 import com.vedioai.server.common.web.TraceIdFilter;
 import com.vedioai.server.highlight.domain.HighlightItem;
+import com.vedioai.server.highlight.dto.HighlightCandidateApplyView;
+import com.vedioai.server.highlight.dto.HighlightCandidateJobView;
 import com.vedioai.server.highlight.dto.HighlightExportView;
+import com.vedioai.server.highlight.dto.HighlightRestoreView;
+import com.vedioai.server.highlight.dto.HighlightRevisionView;
 import com.vedioai.server.highlight.dto.HighlightSetView;
 import com.vedioai.server.highlight.service.HighlightService;
 import com.vedioai.server.media.storage.FileStore;
@@ -91,6 +95,103 @@ public class HighlightController {
                 TraceIdFilter.traceId(request));
     }
 
+    @PostMapping("/revisions")
+    public ApiResponse<HighlightRevisionView> createRevision(
+            @Valid @RequestBody RevisionCreateRequest body,
+            HttpServletRequest request,
+            HttpServletResponse response) {
+
+        response.setHeader("Cache-Control", "no-store");
+        CurrentActor actor = currentActorProvider.requireCurrentActor();
+        return new ApiResponse<>(
+                highlightService.createRevision(actor.ownerId(), body.mediaId()),
+                TraceIdFilter.traceId(request));
+    }
+
+    @GetMapping("/revisions")
+    public ApiResponse<List<HighlightRevisionView>> listRevisions(
+            @RequestParam @Size(min = 1, max = 128) String mediaId,
+            HttpServletRequest request,
+            HttpServletResponse response) {
+
+        response.setHeader("Cache-Control", "no-store");
+        CurrentActor actor = currentActorProvider.requireCurrentActor();
+        return new ApiResponse<>(
+                highlightService.listRevisions(actor.ownerId(), mediaId),
+                TraceIdFilter.traceId(request));
+    }
+
+    @GetMapping("/revisions/{revisionId}")
+    public ApiResponse<HighlightRevisionView> getRevision(
+            @PathVariable @Size(min = 1, max = 128) String revisionId,
+            HttpServletRequest request,
+            HttpServletResponse response) {
+
+        response.setHeader("Cache-Control", "no-store");
+        CurrentActor actor = currentActorProvider.requireCurrentActor();
+        return new ApiResponse<>(
+                highlightService.getRevision(actor.ownerId(), revisionId),
+                TraceIdFilter.traceId(request));
+    }
+
+    @PostMapping("/revisions/{revisionId}/restore")
+    public ApiResponse<HighlightRestoreView> restoreRevision(
+            @PathVariable @Size(min = 1, max = 128) String revisionId,
+            @Valid @RequestBody RevisionRestoreRequest body,
+            HttpServletRequest request,
+            HttpServletResponse response) {
+
+        response.setHeader("Cache-Control", "no-store");
+        CurrentActor actor = currentActorProvider.requireCurrentActor();
+        return new ApiResponse<>(
+                highlightService.restoreRevision(
+                        actor.ownerId(), revisionId, body.expectedRevision()),
+                TraceIdFilter.traceId(request));
+    }
+
+    @PostMapping("/candidate-jobs")
+    public ResponseEntity<ApiResponse<HighlightCandidateJobView>> createCandidateJob(
+            @Valid @RequestBody CandidateCreateRequest body,
+            HttpServletRequest request,
+            HttpServletResponse response) {
+
+        response.setHeader("Cache-Control", "no-store");
+        CurrentActor actor = currentActorProvider.requireCurrentActor();
+        HighlightCandidateJobView view = highlightService.createCandidateJob(
+                actor.ownerId(), body.mediaId(), body.count());
+        return ResponseEntity.status(HttpStatus.ACCEPTED)
+                .header("Cache-Control", "no-store")
+                .body(new ApiResponse<>(view, TraceIdFilter.traceId(request)));
+    }
+
+    @GetMapping("/candidate-jobs/{jobId}")
+    public ApiResponse<HighlightCandidateJobView> getCandidateJob(
+            @PathVariable @Size(min = 1, max = 128) String jobId,
+            HttpServletRequest request,
+            HttpServletResponse response) {
+
+        response.setHeader("Cache-Control", "no-store");
+        CurrentActor actor = currentActorProvider.requireCurrentActor();
+        return new ApiResponse<>(
+                highlightService.getCandidateJob(actor.ownerId(), jobId),
+                TraceIdFilter.traceId(request));
+    }
+
+    @PostMapping("/candidate-jobs/{jobId}/apply")
+    public ApiResponse<HighlightCandidateApplyView> applyCandidates(
+            @PathVariable @Size(min = 1, max = 128) String jobId,
+            @Valid @RequestBody CandidateApplyRequest body,
+            HttpServletRequest request,
+            HttpServletResponse response) {
+
+        response.setHeader("Cache-Control", "no-store");
+        CurrentActor actor = currentActorProvider.requireCurrentActor();
+        return new ApiResponse<>(
+                highlightService.applyCandidates(
+                        actor.ownerId(), jobId, body.expectedRevision(), body.itemIds()),
+                TraceIdFilter.traceId(request));
+    }
+
     @PostMapping("/exports")
     public ResponseEntity<ApiResponse<HighlightExportView>> createExport(
             @Valid @RequestBody ExportRequest body,
@@ -158,5 +259,17 @@ public class HighlightController {
     }
 
     public record ExportRequest(String mediaId, long expectedRevision) {
+    }
+
+    public record RevisionCreateRequest(String mediaId) {
+    }
+
+    public record RevisionRestoreRequest(long expectedRevision) {
+    }
+
+    public record CandidateCreateRequest(String mediaId, int count) {
+    }
+
+    public record CandidateApplyRequest(long expectedRevision, List<String> itemIds) {
     }
 }

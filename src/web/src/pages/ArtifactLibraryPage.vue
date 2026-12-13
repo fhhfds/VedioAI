@@ -1,8 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import { deleteArtifact, downloadArtifact, fetchArtifacts, type Artifact, type ArtifactKind } from '@/api/artifacts'
 import { AuthApiError } from '@/api/auth'
+import {
+  createPublishBatch,
+  createPublishTarget,
+  fetchPublishBatch,
+  fetchPublishTargets,
+  reconcilePublishBatch,
+  retryPublishBatch,
+  type PublishBatch,
+  type PublishTarget,
+} from '@/api/publish'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 
 type Filter = 'ALL' | ArtifactKind
@@ -26,12 +36,23 @@ const pendingDelete = ref<Artifact | null>(null)
 const deleting = ref(false)
 const deleteError = ref('')
 const downloadingId = ref('')
+const selectedArtifactIds = ref<string[]>([])
+const publishOpen = ref(false)
+const targets = ref<PublishTarget[]>([])
+const selectedTargetId = ref('')
+const publishError = ref('')
+const publishLoading = ref(false)
+const activeBatch = ref<PublishBatch | null>(null)
+
+let publishTimer: number | undefined
+let publishSequence = 0
 
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
 
 onMounted(() => {
   void loadArtifacts()
 })
+onUnmounted(stopPublishPolling)
 
 watch(filter, () => {
   if (page.value === 1) {
@@ -83,6 +104,143 @@ async function download(item: Artifact) {
   } finally {
     downloadingId.value = ''
   }
+}
+
+function toggleArtifact(artifactId: string) {
+  selectedArtifactIds.value = selectedArtifactIds.value.includes(artifactId)
+    ? selectedArtifactIds.value.filter((id) => id !== artifactId)
+    : [...selectedArtifactIds.value, artifactId]
+}
+
+async function openPublish() {
+  if (selectedArtifactIds.value.length === 0) return
+  publishOpen.value = true
+  activeBatch.value = null
+  publishError.value = ''
+  try {
+    targets.value = await fetchPublishTargets()
+    if (!targets.value.some((target) => target.targetId === selectedTargetId.value)) {
+      selectedTargetId.value = targets.value[0]?.targetId ?? ''
+    }
+  } catch (error) {
+    publishError.value = error instanceof AuthApiError ? error.message : '无法加载发布目标'
+  }
+}
+
+async function createLocalTarget() {
+  if (publishLoading.value) return
+  publishLoading.value = true
+  publishError.value = ''
+  try {
+    const target = await createPublishTarget('本地发布')
+    targets.value = [target, ...targets.value]
+    selectedTargetId.value = target.targetId
+  } catch (error) {
+    publishError.value = error instanceof AuthApiError ? error.message : '无法创建发布目标'
+  } finally {
+    publishLoading.value = false
+  }
+}
+
+async function startPublish() {
+  if (!selectedTargetId.value || selectedArtifactIds.value.length === 0) return
+  publishLoading.value = true
+  publishError.value = ''
+  try {
+    const batch = await createPublishBatch(
+      selectedTargetId.value,
+      selectedArtifactIds.value,
+    )
+    activeBatch.value = batch
+    pollBatch(batch.batchId)
+  } catch (error) {
+    publishError.value = error instanceof AuthApiError ? error.message : '无法创建发布批次'
+  } finally {
+    publishLoading.value = false
+  }
+}
+
+function pollBatch(batchId: string) {
+  stopPublishPolling()
+  const seq = ++publishSequence
+  const tick = async () => {
+    if (seq !== publishSequence) return
+    try {
+      const batch = await fetchPublishBatch(batchId)
+      if (seq !== publishSequence) return
+      activeBatch.value = batch
+      if (batch.status === 'QUEUED' || batch.status === 'RUNNING') {
+        publishTimer = window.setTimeout(tick, 2000)
+      } else if (batch.status === 'SUCCEEDED') {
+        notice.value = '发布完成'
+      }
+    } catch (error) {
+      if (seq !== publishSequence) return
+      publishError.value = error instanceof AuthApiError ? error.message : '无法读取发布进度'
+    }
+  }
+  void tick()
+}
+
+async function retryPublish() {
+  if (!activeBatch.value) return
+  publishLoading.value = true
+  publishError.value = ''
+  try {
+    activeBatch.value = await retryPublishBatch(activeBatch.value.batchId)
+    pollBatch(activeBatch.value.batchId)
+  } catch (error) {
+    publishError.value = error instanceof AuthApiError ? error.message : '重试失败'
+  } finally {
+    publishLoading.value = false
+  }
+}
+
+async function reconcilePublish() {
+  if (!activeBatch.value) return
+  publishLoading.value = true
+  publishError.value = ''
+  try {
+    activeBatch.value = await reconcilePublishBatch(activeBatch.value.batchId)
+  } catch (error) {
+    publishError.value = error instanceof AuthApiError ? error.message : '核对失败'
+  } finally {
+    publishLoading.value = false
+  }
+}
+
+function stopPublishPolling() {
+  publishSequence += 1
+  if (publishTimer !== undefined) {
+    window.clearTimeout(publishTimer)
+    publishTimer = undefined
+  }
+}
+
+function closePublish() {
+  stopPublishPolling()
+  publishOpen.value = false
+  activeBatch.value = null
+  publishError.value = ''
+}
+
+function publishStatusLabel(status: PublishBatch['status']) {
+  const labels: Record<PublishBatch['status'], string> = {
+    QUEUED: '排队中',
+    RUNNING: '发布中',
+    PARTIAL: '部分成功',
+    SUCCEEDED: '已完成',
+    FAILED: '失败',
+    UNKNOWN: '待核对',
+  }
+  return labels[status]
+}
+
+function itemStatusLabel(status: string) {
+  if (status === 'SENT') return '已发送'
+  if (status === 'FAILED') return '失败'
+  if (status === 'UNKNOWN') return '待核对'
+  return '等待中'
 }
 
 function askDelete(item: Artifact) {
@@ -149,7 +307,88 @@ function formatTime(value: string) {
           @click="filter = item.value"
         >{{ item.label }}</button>
       </div>
+      <button
+        class="primary"
+        type="button"
+        :disabled="selectedArtifactIds.length === 0"
+        @click="openPublish"
+      >
+        发布选中 ({{ selectedArtifactIds.length }})
+      </button>
     </header>
+
+    <section v-if="publishOpen" class="publish-panel">
+      <div class="publish-head">
+        <strong>发布成果</strong>
+        <button class="publish-close" type="button" aria-label="关闭发布" @click="closePublish">×</button>
+      </div>
+      <p class="publish-meta">已选 {{ selectedArtifactIds.length }} 个成果</p>
+      <div class="publish-target-row">
+        <select
+          v-model="selectedTargetId"
+          class="publish-select"
+          aria-label="发布目标"
+          :disabled="targets.length === 0"
+        >
+          <option v-if="targets.length === 0" value="">暂无发布目标</option>
+          <option
+            v-for="target in targets"
+            :key="target.targetId"
+            :value="target.targetId"
+          >{{ target.name }}</option>
+        </select>
+        <button
+          v-if="targets.length === 0"
+          class="btn-ghost"
+          type="button"
+          :disabled="publishLoading"
+          @click="createLocalTarget"
+        >
+          创建本地发布目标
+        </button>
+        <button
+          class="primary"
+          type="button"
+          :disabled="!selectedTargetId || publishLoading"
+          @click="startPublish"
+        >
+          {{ publishLoading ? '提交中…' : '开始发布' }}
+        </button>
+      </div>
+
+      <p v-if="publishError" class="auth-message auth-field-error" role="alert">{{ publishError }}</p>
+
+      <div v-if="activeBatch" class="publish-batch">
+        <p class="publish-meta">
+          {{ activeBatch.batchId }} · {{ publishStatusLabel(activeBatch.status) }}
+        </p>
+        <ul class="publish-items">
+          <li v-for="item in activeBatch.items" :key="item.rowKey">
+            <span class="publish-item-name">{{ item.fileName || item.rowKey }}</span>
+            <span :class="['publish-item-status', item.status.toLowerCase()]">
+              {{ itemStatusLabel(item.status) }}
+            </span>
+            <span v-if="item.lastError" class="publish-item-error">{{ item.lastError }}</span>
+          </li>
+        </ul>
+        <div class="publish-actions">
+          <button
+            v-if="activeBatch.status === 'PARTIAL' || activeBatch.status === 'FAILED'"
+            class="btn-ghost"
+            type="button"
+            :disabled="publishLoading"
+            @click="retryPublish"
+          >重试失败项</button>
+          <button
+            v-if="activeBatch.status === 'UNKNOWN'"
+            class="btn-ghost"
+            type="button"
+            :disabled="publishLoading"
+            @click="reconcilePublish"
+          >核对 UNKNOWN</button>
+        </div>
+      </div>
+    </section>
 
     <p v-if="notice" class="auth-message" role="status">{{ notice }}</p>
     <p v-if="loadError" class="auth-message auth-field-error" role="alert">{{ loadError }}</p>
@@ -185,8 +424,17 @@ function formatTime(value: string) {
 
       <article v-for="item in items" :key="item.artifactId" class="artifact-row">
         <div class="artifact-file">
-          <strong :title="item.fileName">{{ item.fileName }}</strong>
-          <span>{{ kindLabel(item.kind) }}</span>
+          <input
+            class="artifact-pick"
+            type="checkbox"
+            :checked="selectedArtifactIds.includes(item.artifactId)"
+            :aria-label="`选择 ${item.fileName}`"
+            @change="toggleArtifact(item.artifactId)"
+          >
+          <div class="artifact-file-text">
+            <strong :title="item.fileName">{{ item.fileName }}</strong>
+            <span>{{ kindLabel(item.kind) }}</span>
+          </div>
         </div>
         <span class="artifact-media" :title="item.mediaName">{{ item.mediaName }}</span>
         <span class="artifact-source" :title="item.sourceUid">
@@ -339,12 +587,24 @@ function formatTime(value: string) {
 }
 
 .artifact-file {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.artifact-file-text {
   display: grid;
   min-width: 0;
   gap: 2px;
 }
 
-.artifact-file strong,
+.artifact-pick {
+  flex: 0 0 auto;
+  accent-color: var(--amber);
+}
+
+.artifact-file-text strong,
 .artifact-media {
   overflow: hidden;
   color: var(--text);
@@ -352,7 +612,7 @@ function formatTime(value: string) {
   white-space: nowrap;
 }
 
-.artifact-file span {
+.artifact-file-text span {
   color: var(--muted);
   font-size: 11px;
 }
@@ -409,6 +669,125 @@ function formatTime(value: string) {
   border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: 12px;
+}
+
+.publish-panel {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--amber-line);
+  border-radius: 12px;
+  background: var(--amber-soft);
+}
+
+.publish-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.publish-close {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.publish-close:hover {
+  color: var(--error);
+}
+
+.publish-meta {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.publish-target-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.publish-select {
+  min-width: 180px;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.publish-batch {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.publish-items {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.publish-items li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.publish-item-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.publish-item-status {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--inset);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.publish-item-status.sent {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.publish-item-status.failed {
+  background: var(--error-soft);
+  color: var(--error);
+}
+
+.publish-item-status.unknown {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.publish-item-error {
+  flex: 1 0 100%;
+  color: var(--error);
+  font-size: 11px;
+}
+
+.publish-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 @media (max-width: 900px) {

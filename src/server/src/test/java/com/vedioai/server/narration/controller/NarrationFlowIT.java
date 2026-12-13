@@ -86,6 +86,12 @@ class NarrationFlowIT extends IdentityIntegrationTestBase {
         assertEquals(200, saved.status(), saved.body());
         assertTrue(saved.body().contains("\"revision\":1"));
 
+        TestAccountClient.BinaryResponse preview = client.postBytes(
+                "/api/narrations/" + projectId + "/segments/seg-1/preview",
+                "{\"text\":\"第一段解说\",\"voice\":\"doc\",\"speed\":1.05}");
+        assertEquals(200, preview.status());
+        assertTrue(preview.body().length > 0);
+
         TestAccountClient.Response stale = client.put(
                 "/api/narrations/" + projectId,
                 """
@@ -112,11 +118,30 @@ class NarrationFlowIT extends IdentityIntegrationTestBase {
         assertTrue(scripted.body().contains("\"status\":\"READY\""));
         assertTrue(scripted.body().contains("\"scriptSource\":\"TRANSCRIPT\""));
         assertTrue(scripted.body().contains("第一句"));
-        long revision = TestAccountClient.jsonLong(scripted.body(), "revision");
+        TestAccountClient.Response createdRevision = client.post(
+                "/api/narrations/" + projectId + "/revisions", "{}");
+        assertEquals(200, createdRevision.status(), createdRevision.body());
+        String revisionId = TestAccountClient.jsonString(createdRevision.body(), "revisionId");
+        assertNotNull(revisionId);
+        assertTrue(createdRevision.body().contains("\"approvalStatus\":\"PENDING\""));
+
+        assertEquals(409, client.post(
+                "/api/narrations/" + projectId + "/renders",
+                "{\"revisionId\":\"" + revisionId + "\"}").status());
+
+        TestAccountClient.Response approved = client.post(
+                "/api/narrations/revisions/" + revisionId + "/approve", "{}");
+        assertEquals(200, approved.status(), approved.body());
+        assertTrue(approved.body().contains("\"approvalStatus\":\"APPROVED\""));
+
+        TestAccountClient.Response revisions = client.get(
+                "/api/narrations/" + projectId + "/revisions");
+        assertEquals(200, revisions.status(), revisions.body());
+        assertTrue(revisions.body().contains(revisionId));
 
         TestAccountClient.Response submitted = client.post(
                 "/api/narrations/" + projectId + "/renders",
-                "{\"expectedRevision\":" + revision + "}");
+                "{\"revisionId\":\"" + revisionId + "\"}");
         assertEquals(202, submitted.status(), submitted.body());
         String renderId = TestAccountClient.jsonString(submitted.body(), "renderId");
         assertNotNull(renderId);
@@ -147,6 +172,11 @@ class NarrationFlowIT extends IdentityIntegrationTestBase {
         assertTrue(artifacts.body().contains("\"sourceType\":\"NARRATION_RENDER\""));
 
         assertEquals(404, otherClient.get("/api/narrations/" + projectId).status());
+        assertEquals(404, otherClient.get(
+                "/api/narrations/revisions/" + revisionId).status());
+        assertEquals(404, otherClient.postBytes(
+                "/api/narrations/" + projectId + "/segments/seg-1/preview",
+                "{\"text\":\"偷听\",\"voice\":\"doc\",\"speed\":1.0}").status());
         assertEquals(404, otherClient.get(
                 "/api/narrations/renders/" + renderId).status());
 

@@ -5,16 +5,21 @@ import { useRoute } from 'vue-router'
 import { AuthApiError } from '@/api/auth'
 import { fetchMediaList, fetchPlaybackTicket, type MediaSummary } from '@/api/media'
 import {
+  approveNarrationRevision,
   createNarration,
   createNarrationRender,
+  createNarrationRevision,
   downloadNarrationRender,
   fetchNarration,
   fetchNarrationById,
   fetchNarrationRender,
+  fetchNarrationRevisions,
   generateNarration,
+  previewNarrationSegment,
   saveNarration,
   type NarrationProject,
   type NarrationRender,
+  type NarrationRevision,
   type NarrationSegment,
 } from '@/api/narrations'
 
@@ -67,6 +72,14 @@ const renderStatus = ref<'IDLE' | NarrationRender['status']>('IDLE')
 const renderId = ref('')
 const renderFileName = ref('')
 const renderError = ref('')
+const previewingId = ref('')
+const previewError = ref('')
+const revisions = ref<NarrationRevision[]>([])
+const selectedRevisionId = ref('')
+const revisionLoading = ref(false)
+const revisionError = ref('')
+const creatingRevision = ref(false)
+const approvingRevision = ref(false)
 
 const activeSegment = computed(() =>
   segments.value.find((item) => item.id === activeSegmentId.value) ?? null,
@@ -77,11 +90,14 @@ const totalChars = computed(() =>
 
 let ticketSequence = 0
 let projectSequence = 0
+let revisionSequence = 0
 let saveTimer: number | undefined
 let saveInFlight: Promise<boolean> | null = null
 let projectTimer: number | undefined
 let renderTimer: number | undefined
 let renderSequence = 0
+let previewAudio: HTMLAudioElement | null = null
+let previewUrl = ''
 
 const generating = computed(() =>
   projectStatus.value === 'QUEUED' || projectStatus.value === 'GENERATING',
@@ -92,6 +108,9 @@ const dirty = computed(() =>
 )
 const rendering = computed(() =>
   renderStatus.value === 'QUEUED' || renderStatus.value === 'RUNNING',
+)
+const approvedRevision = computed(() =>
+  revisions.value.find((revision) => revision.approvalStatus === 'APPROVED') ?? null,
 )
 
 async function loadMedia() {
@@ -170,6 +189,10 @@ async function loadProject(mediaId: string) {
   saveError.value = ''
   savedSignature.value = ''
   notice.value = ''
+  revisionSequence += 1
+  revisions.value = []
+  selectedRevisionId.value = ''
+  revisionError.value = ''
   if (!mediaId) return
 
   try {
@@ -180,6 +203,7 @@ async function loadProject(mediaId: string) {
     if (seq !== projectSequence || mediaId !== selectedMediaId.value) return
     applyProject(project)
     restoreRender(project.projectId)
+    void loadRevisions(project.projectId)
     if (project.status === 'QUEUED' || project.status === 'GENERATING') {
       pollProject(project.projectId)
     }
@@ -301,17 +325,81 @@ function pollProject(id: string) {
   void tick()
 }
 
-async function renderNarration() {
-  if (!projectId.value || generating.value || rendering.value || segments.value.length === 0) {
-    return
+async function loadRevisions(id: string) {
+  const seq = ++revisionSequence
+  revisionLoading.value = true
+  revisionError.value = ''
+  try {
+    const list = await fetchNarrationRevisions(id)
+    if (seq !== revisionSequence || id !== projectId.value) return
+    revisions.value = list
+    const known = list.some((revision) => revision.revisionId === selectedRevisionId.value)
+    if (!known) {
+      selectedRevisionId.value = (list.find(
+        (revision) => revision.approvalStatus === 'APPROVED',
+      ) ?? list[0])?.revisionId ?? ''
+    }
+  } catch (error) {
+    if (seq !== revisionSequence) return
+    revisionError.value = error instanceof AuthApiError ? error.message : '无法加载版本'
+  } finally {
+    if (seq === revisionSequence) revisionLoading.value = false
   }
+}
+
+function revisionStatusLabel(revision: NarrationRevision) {
+  if (revision.approvalStatus === 'APPROVED') return '已批准'
+  if (revision.approvalStatus === 'REVOKED') return '已撤销'
+  return '待批准'
+}
+
+async function saveRevision() {
+  if (!projectId.value || generating.value || creatingRevision.value) return
   const saved = await saveProject()
   if (!saved) return
+  creatingRevision.value = true
+  revisionError.value = ''
+  try {
+    const revision = await createNarrationRevision(projectId.value)
+    selectedRevisionId.value = revision.revisionId
+    await loadRevisions(projectId.value)
+    notice.value = `已保存版本 v${revision.revisionNo}`
+  } catch (error) {
+    revisionError.value = error instanceof AuthApiError ? error.message : '保存版本失败'
+  } finally {
+    creatingRevision.value = false
+  }
+}
+
+async function approveSelectedRevision() {
+  if (!selectedRevisionId.value || approvingRevision.value) return
+  approvingRevision.value = true
+  revisionError.value = ''
+  try {
+    const revision = await approveNarrationRevision(selectedRevisionId.value)
+    await loadRevisions(projectId.value)
+    notice.value = `已批准版本 v${revision.revisionNo}`
+  } catch (error) {
+    revisionError.value = error instanceof AuthApiError ? error.message : '批准版本失败'
+  } finally {
+    approvingRevision.value = false
+  }
+}
+
+async function renderNarration() {
+  if (!projectId.value || generating.value || rendering.value) return
+  if (!approvedRevision.value) {
+    renderError.value = '请先保存版本并批准，再生成成片'
+    return
+  }
 
   resetRender()
   renderStatus.value = 'QUEUED'
   try {
-    const render = await createNarrationRender(projectId.value, revision.value)
+    const render = await createNarrationRender(
+      projectId.value,
+      approvedRevision.value.revisionId,
+    )
     renderId.value = render.renderId
     renderFileName.value = render.fileName ?? ''
     renderStatus.value = render.status
@@ -389,12 +477,81 @@ async function downloadRender() {
   }
 }
 
+function normalizeSegment(segment: ScriptSegment) {
+  const total = effectiveDuration()
+  let start = Number(segment.startSec)
+  if (!Number.isFinite(start)) start = 0
+  start = Math.max(0, Math.round(start * 10) / 10)
+  if (total > 0) {
+    start = Math.min(start, Math.max(0, total - 0.1))
+  }
+  let end = Number(segment.endSec)
+  if (!Number.isFinite(end) || end <= start) {
+    end = start + 1
+  }
+  end = Math.round(end * 10) / 10
+  if (total > 0) {
+    end = Math.min(total, end)
+  }
+  segment.startSec = start
+  segment.endSec = Math.max(start + 0.1, end)
+}
+
 function toApiSegment(segment: ScriptSegment): NarrationSegment {
+  const startSec = Number.isFinite(segment.startSec) ? segment.startSec : 0
+  const endSec = Number.isFinite(segment.endSec)
+    ? Math.max(startSec + 0.1, segment.endSec)
+    : startSec + 1
   return {
     segmentId: segment.id,
-    startMs: Math.round(segment.startSec * 1000),
-    endMs: Math.round(segment.endSec * 1000),
+    startMs: Math.round(startSec * 1000),
+    endMs: Math.round(endSec * 1000),
     text: segment.text.trim(),
+  }
+}
+
+function stopPreview() {
+  if (previewAudio) {
+    previewAudio.pause()
+    previewAudio.src = ''
+    previewAudio = null
+  }
+  if (previewUrl) {
+    URL.revokeObjectURL(previewUrl)
+    previewUrl = ''
+  }
+}
+
+async function previewSegment(segment: ScriptSegment) {
+  if (!projectId.value || previewingId.value) return
+  const text = segment.text.trim()
+  if (!text) {
+    previewError.value = '请先填写解说文案'
+    return
+  }
+  stopPreview()
+  previewError.value = ''
+  previewingId.value = segment.id
+  try {
+    const blob = await previewNarrationSegment(
+      projectId.value,
+      segment.id,
+      text,
+      voice.value,
+      speed.value,
+    )
+    previewUrl = URL.createObjectURL(blob)
+    previewAudio = new Audio(previewUrl)
+    previewAudio.onended = stopPreview
+    previewAudio.onerror = () => {
+      previewError.value = '试听播放失败'
+      stopPreview()
+    }
+    await previewAudio.play()
+  } catch (error) {
+    previewError.value = error instanceof AuthApiError ? error.message : '试听失败'
+  } finally {
+    previewingId.value = ''
   }
 }
 
@@ -462,12 +619,6 @@ function removeSegment(id: string) {
   }
 }
 
-function formatClock(seconds: number) {
-  const s = Math.max(0, Math.floor(seconds))
-  const m = Math.floor(s / 60)
-  const r = s % 60
-  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
-}
 
 onMounted(loadMedia)
 onUnmounted(() => {
@@ -475,6 +626,7 @@ onUnmounted(() => {
   ticketSequence += 1
   cancelSaveTimer()
   resetRender()
+  stopPreview()
 })
 </script>
 
@@ -517,7 +669,7 @@ onUnmounted(() => {
           v-else
           class="primary"
           type="button"
-          :disabled="generating || rendering || segments.length === 0"
+          :disabled="generating || rendering || !approvedRevision"
           @click="renderNarration"
         >
           {{ rendering ? '合成中…' : '生成解说成片' }}
@@ -525,8 +677,8 @@ onUnmounted(() => {
       </div>
     </header>
 
-    <p v-if="saveError || renderError || scriptError" class="auth-message auth-field-error" role="alert">
-      {{ saveError || renderError || scriptError }}
+    <p v-if="saveError || renderError || scriptError || previewError || revisionError" class="auth-message auth-field-error" role="alert">
+      {{ saveError || renderError || scriptError || previewError || revisionError }}
     </p>
     <p v-else-if="notice" class="auth-message" role="status">{{ notice }}</p>
     <p v-else-if="scriptNote" class="auth-message" role="status">{{ scriptNote }}</p>
@@ -613,6 +765,44 @@ onUnmounted(() => {
           </span>
         </div>
 
+        <div class="revision-bar">
+          <select
+            v-model="selectedRevisionId"
+            class="revision-select"
+            aria-label="解说版本"
+            :disabled="revisionLoading || revisions.length === 0"
+          >
+            <option v-if="revisions.length === 0" value="">暂无版本</option>
+            <option
+              v-for="rev in revisions"
+              :key="rev.revisionId"
+              :value="rev.revisionId"
+            >
+              v{{ rev.revisionNo }} · {{ revisionStatusLabel(rev) }} · {{ rev.segmentCount }} 段
+            </option>
+          </select>
+          <button
+            class="btn-ghost"
+            type="button"
+            :disabled="generating || creatingRevision"
+            @click="saveRevision"
+          >
+            {{ creatingRevision ? '保存中…' : '保存版本' }}
+          </button>
+          <button
+            class="btn-ghost"
+            type="button"
+            :disabled="!selectedRevisionId || approvingRevision"
+            @click="approveSelectedRevision"
+          >
+            {{ approvingRevision ? '批准中…' : '批准选中' }}
+          </button>
+        </div>
+        <p v-if="approvedRevision" class="revision-hint">
+          成片绑定已批准 v{{ approvedRevision.revisionNo }}
+        </p>
+        <p v-else class="revision-hint warn">保存并批准版本后才能生成成片</p>
+
         <div v-if="segments.length === 0 && generating" class="script-empty">
           <p>正在生成解说脚本…</p>
         </div>
@@ -630,7 +820,39 @@ onUnmounted(() => {
             @click="focusSegment(seg)"
           >
             <div class="script-item-head">
-              <span class="mono script-time">{{ formatClock(seg.startSec) }} – {{ formatClock(seg.endSec) }}</span>
+              <div class="script-time-edit">
+                <input
+                  v-model.number="seg.startSec"
+                  class="script-time-input mono"
+                  type="number"
+                  min="0"
+                  step="0.1"
+                  aria-label="开始秒"
+                  :disabled="generating"
+                  @input="normalizeSegment(seg)"
+                  @click.stop
+                >
+                <span>–</span>
+                <input
+                  v-model.number="seg.endSec"
+                  class="script-time-input mono"
+                  type="number"
+                  min="0"
+                  step="0.1"
+                  aria-label="结束秒"
+                  :disabled="generating"
+                  @input="normalizeSegment(seg)"
+                  @click.stop
+                >
+                <button
+                  class="script-preview-btn"
+                  type="button"
+                  :disabled="generating || previewingId === seg.id || !seg.text.trim()"
+                  @click.stop="previewSegment(seg)"
+                >
+                  {{ previewingId === seg.id ? '生成中…' : '试听' }}
+                </button>
+              </div>
               <button class="script-remove" type="button" :disabled="generating" aria-label="删除段落" @click.stop="removeSegment(seg.id)">×</button>
             </div>
             <textarea
@@ -852,6 +1074,34 @@ onUnmounted(() => {
   font-size: 12px;
 }
 
+.revision-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.revision-select {
+  min-width: 180px;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.revision-hint {
+  margin: -4px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.revision-hint.warn {
+  color: var(--amber);
+}
+
 .script-empty {
   display: grid;
   justify-items: center;
@@ -893,12 +1143,51 @@ onUnmounted(() => {
   justify-content: space-between;
 }
 
-.script-time {
-  padding: 2px 7px;
+.script-time-edit {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.script-time-input {
+  width: 58px;
+  height: 24px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
   border-radius: 5px;
   background: var(--panel);
   color: var(--amber);
   font-size: 11px;
+  text-align: right;
+}
+
+.script-time-input:focus {
+  border-color: var(--line-strong);
+  outline: none;
+}
+
+.script-preview-btn {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.script-preview-btn:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--hover);
+  color: var(--text);
+}
+
+.script-preview-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
 }
 
 .script-remove {

@@ -35,7 +35,7 @@ class DatabaseConnectivityIT {
             try (ResultSet rs = statement.executeQuery(
                     "SELECT DATABASE(), CURRENT_USER(), @@session.time_zone")) {
                 assertTrue(rs.next());
-                assertEquals("vedioai", rs.getString(1));
+                assertEquals("vedioai_test", rs.getString(1));
 
                 String currentUser = rs.getString(2);
                 assertNotNull(currentUser);

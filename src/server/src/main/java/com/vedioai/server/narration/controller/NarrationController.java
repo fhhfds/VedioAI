@@ -12,6 +12,7 @@ import com.vedioai.server.media.storage.FileStore;
 import com.vedioai.server.narration.domain.NarrationSegment;
 import com.vedioai.server.narration.dto.NarrationProjectView;
 import com.vedioai.server.narration.dto.NarrationRenderView;
+import com.vedioai.server.narration.dto.NarrationRevisionView;
 import com.vedioai.server.narration.service.NarrationService;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -136,6 +137,82 @@ public class NarrationController {
                 .body(new ApiResponse<>(view, TraceIdFilter.traceId(request)));
     }
 
+    @PostMapping("/{projectId}/segments/{segmentId}/preview")
+    public ResponseEntity<byte[]> preview(
+            @PathVariable @Size(min = 1, max = 128) String projectId,
+            @PathVariable @Size(min = 1, max = 128) String segmentId,
+            @Valid @RequestBody PreviewRequest body,
+            HttpServletResponse response) {
+
+        CurrentActor actor = currentActorProvider.requireCurrentActor();
+        byte[] audio = narrationService.preview(
+                actor.ownerId(),
+                projectId,
+                segmentId,
+                body.text(),
+                body.voice(),
+                body.speed());
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.parseMediaType("audio/mpeg"));
+        headers.setContentLength(audio.length);
+        headers.setCacheControl("no-store");
+        headers.setContentDispositionFormData("inline", segmentId + ".mp3");
+        response.setHeader("Cache-Control", "no-store");
+        return ResponseEntity.ok().headers(headers).body(audio);
+    }
+
+    @PostMapping("/{projectId}/revisions")
+    public ApiResponse<NarrationRevisionView> createRevision(
+            @PathVariable @Size(min = 1, max = 128) String projectId,
+            HttpServletRequest request,
+            HttpServletResponse response) {
+
+        response.setHeader("Cache-Control", "no-store");
+        CurrentActor actor = currentActorProvider.requireCurrentActor();
+        return new ApiResponse<>(
+                narrationService.createRevision(actor.ownerId(), projectId),
+                TraceIdFilter.traceId(request));
+    }
+
+    @GetMapping("/{projectId}/revisions")
+    public ApiResponse<List<NarrationRevisionView>> listRevisions(
+            @PathVariable @Size(min = 1, max = 128) String projectId,
+            HttpServletRequest request,
+            HttpServletResponse response) {
+
+        response.setHeader("Cache-Control", "no-store");
+        CurrentActor actor = currentActorProvider.requireCurrentActor();
+        return new ApiResponse<>(
+                narrationService.listRevisions(actor.ownerId(), projectId),
+                TraceIdFilter.traceId(request));
+    }
+
+    @GetMapping("/revisions/{revisionId}")
+    public ApiResponse<NarrationRevisionView> getRevision(
+            @PathVariable @Size(min = 1, max = 128) String revisionId,
+            HttpServletRequest request,
+            HttpServletResponse response) {
+
+        response.setHeader("Cache-Control", "no-store");
+        CurrentActor actor = currentActorProvider.requireCurrentActor();
+        return new ApiResponse<>(
+                narrationService.getRevision(actor.ownerId(), revisionId),
+                TraceIdFilter.traceId(request));
+    }
+
+    @PostMapping("/revisions/{revisionId}/approve")
+    public ApiResponse<NarrationRevisionView> approveRevision(
+            @PathVariable @Size(min = 1, max = 128) String revisionId,
+            HttpServletRequest request,
+            HttpServletResponse response) {
+
+        response.setHeader("Cache-Control", "no-store");
+        CurrentActor actor = currentActorProvider.requireCurrentActor();
+        return new ApiResponse<>(
+                narrationService.approveRevision(actor.ownerId(), revisionId),
+                TraceIdFilter.traceId(request));
+    }
+
     @PostMapping("/{projectId}/renders")
     public ResponseEntity<ApiResponse<NarrationRenderView>> createRender(
             @PathVariable @Size(min = 1, max = 128) String projectId,
@@ -146,7 +223,7 @@ public class NarrationController {
         response.setHeader("Cache-Control", "no-store");
         CurrentActor actor = currentActorProvider.requireCurrentActor();
         NarrationRenderView view = narrationService.createRender(
-                actor.ownerId(), projectId, body.expectedRevision());
+                actor.ownerId(), projectId, body.revisionId());
         return ResponseEntity.status(HttpStatus.ACCEPTED)
                 .header("Cache-Control", "no-store")
                 .body(new ApiResponse<>(view, TraceIdFilter.traceId(request)));
@@ -210,6 +287,9 @@ public class NarrationController {
             String text) {
     }
 
-    public record RenderRequest(long expectedRevision) {
+    public record RenderRequest(String revisionId) {
+    }
+
+    public record PreviewRequest(String text, String voice, double speed) {
     }
 }

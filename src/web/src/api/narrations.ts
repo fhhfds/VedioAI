@@ -23,6 +23,19 @@ export interface NarrationProject {
   updatedAt: string
 }
 
+export interface NarrationRevision {
+  revisionId: string
+  revisionNo: number
+  approvalStatus: 'PENDING' | 'APPROVED' | 'REVOKED'
+  approvedAt: string | null
+  voice: string
+  speed: number
+  duckingDb: number
+  segmentCount: number
+  segments: NarrationSegment[]
+  createdAt: string
+}
+
 export interface NarrationRender {
   renderId: string
   projectId: string
@@ -103,9 +116,84 @@ export async function generateNarration(projectId: string): Promise<NarrationPro
   )
 }
 
+export async function previewNarrationSegment(
+  projectId: string,
+  segmentId: string,
+  text: string,
+  voice: string,
+  speed: number,
+): Promise<Blob> {
+  const csrf = await fetchCsrf()
+  let response: Response
+  try {
+    response = await fetch(
+      `/api/narrations/${encodeURIComponent(projectId)}/segments/${encodeURIComponent(segmentId)}/preview`,
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          [csrf.headerName]: csrf.token,
+        },
+        body: JSON.stringify({ text, voice, speed }),
+      },
+    )
+  } catch {
+    throw new AuthApiError(0, 'NETWORK_ERROR', '无法连接后端服务')
+  }
+  if (!response.ok) {
+    if (response.status === 401 && typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('vedioai:auth-expired'))
+    }
+    let message = '试听失败'
+    try {
+      const payload = await response.json()
+      message = payload?.error?.message || message
+    } catch {
+      // Keep the generic message when the response is not JSON.
+    }
+    throw new AuthApiError(response.status, 'PREVIEW_FAILED', message)
+  }
+  return response.blob()
+}
+
+export function fetchNarrationRevisions(
+  projectId: string,
+): Promise<NarrationRevision[]> {
+  return apiRequest<NarrationRevision[]>(
+    `/api/narrations/${encodeURIComponent(projectId)}/revisions`,
+  )
+}
+
+export async function createNarrationRevision(
+  projectId: string,
+): Promise<NarrationRevision> {
+  const csrf = await fetchCsrf()
+  return apiRequest<NarrationRevision>(
+    `/api/narrations/${encodeURIComponent(projectId)}/revisions`,
+    {
+      method: 'POST',
+      headers: { [csrf.headerName]: csrf.token },
+    },
+  )
+}
+
+export async function approveNarrationRevision(
+  revisionId: string,
+): Promise<NarrationRevision> {
+  const csrf = await fetchCsrf()
+  return apiRequest<NarrationRevision>(
+    `/api/narrations/revisions/${encodeURIComponent(revisionId)}/approve`,
+    {
+      method: 'POST',
+      headers: { [csrf.headerName]: csrf.token },
+    },
+  )
+}
+
 export async function createNarrationRender(
   projectId: string,
-  expectedRevision: number,
+  revisionId: string,
 ): Promise<NarrationRender> {
   const csrf = await fetchCsrf()
   return apiRequest<NarrationRender>(
@@ -116,7 +204,7 @@ export async function createNarrationRender(
         'Content-Type': 'application/json',
         [csrf.headerName]: csrf.token,
       },
-      body: JSON.stringify({ expectedRevision }),
+      body: JSON.stringify({ revisionId }),
     },
   )
 }

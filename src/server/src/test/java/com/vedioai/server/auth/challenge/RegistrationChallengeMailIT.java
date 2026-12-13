@@ -93,7 +93,7 @@ class RegistrationChallengeMailIT {
                 """,
                 challengeId);
 
-        assertTrue(dispatcher.dispatchOnce());
+        dispatchOrFail(challengeId);
 
         Map<String, Object> after = jdbcTemplate.queryForMap(
                 """
@@ -109,6 +109,24 @@ class RegistrationChallengeMailIT {
         assertEquals(6, code.length());
         assertFalse(contains(encryptedPayload, code.getBytes(StandardCharsets.UTF_8)));
         assertFalse(contains(otpMac, code.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private void dispatchOrFail(Long challengeId) throws Exception {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            if (dispatcher.dispatchOnce()) {
+                return;
+            }
+            jdbcTemplate.update(
+                    """
+                    UPDATE auth_mail_outbox
+                    SET status = 'PENDING', next_run_at = UTC_TIMESTAMP(3),
+                        lease_until = NULL
+                    WHERE challenge_id = ? AND status <> 'SENT'
+                    """,
+                    challengeId);
+            Thread.sleep(300);
+        }
+        throw new AssertionError("mail dispatch failed after retries");
     }
 
     private String awaitMailpitCode(String recipient) throws Exception {

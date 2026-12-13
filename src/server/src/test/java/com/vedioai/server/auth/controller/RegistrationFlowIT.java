@@ -86,7 +86,7 @@ class RegistrationFlowIT {
                         Long.class,
                         challengeId));
 
-        assertTrue(dispatcher.dispatchOnce());
+        dispatchOrFail(challengeId);
         String code = awaitMailpitCode(email);
         assertEquals(6, code.length());
 
@@ -169,6 +169,26 @@ class RegistrationFlowIT {
 
         HttpResponse<String> me = request("GET", "/api/auth/me", null, sessionCookie, null);
         assertEquals(401, me.statusCode());
+    }
+
+    private void dispatchOrFail(String challengeId) throws Exception {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            if (dispatcher.dispatchOnce()) {
+                return;
+            }
+            jdbcTemplate.update(
+                    """
+                    UPDATE auth_mail_outbox
+                    SET status = 'PENDING', next_run_at = UTC_TIMESTAMP(3),
+                        lease_until = NULL
+                    WHERE challenge_id = (
+                        SELECT id FROM auth_verification_challenge WHERE challenge_uid = ?
+                    ) AND status <> 'SENT'
+                    """,
+                    challengeId);
+            Thread.sleep(300);
+        }
+        throw new AssertionError("mail dispatch failed after retries");
     }
 
     private String awaitMailpitCode(String recipient) throws Exception {

@@ -62,6 +62,13 @@ public class MailOutboxDispatcher {
             return false;
         }
 
+        if ("smtp".equals(properties.getMail().getDeliveryMode())
+                && isReservedTestRecipient(claimed.recipientEmail())) {
+            markUndeliverable(claimed);
+            log.info("mail_dispatch_skipped_reserved id={}", claimed.id());
+            return false;
+        }
+
         try {
             String code = mailPayloadCipher.decrypt(
                     claimed.messageKey(),
@@ -185,6 +192,30 @@ public class MailOutboxDispatcher {
                 """,
                 claimed.id(),
                 claimed.fenceToken()));
+    }
+
+    private void markUndeliverable(ClaimedMail claimed) {
+        transactionTemplate.executeWithoutResult(status -> jdbcTemplate.update(
+                """
+                UPDATE auth_mail_outbox
+                SET status = 'FAILED',
+                    next_run_at = UTC_TIMESTAMP(3),
+                    last_error_code = 'UNDELIVERABLE_TEST',
+                    lease_owner = NULL,
+                    lease_until = NULL,
+                    updated_at = UTC_TIMESTAMP(3)
+                WHERE id = ? AND fence_token = ? AND status = 'SENDING'
+                """,
+                claimed.id(),
+                claimed.fenceToken()));
+    }
+
+    private static boolean isReservedTestRecipient(String email) {
+        if (email == null) {
+            return false;
+        }
+        String lower = email.toLowerCase();
+        return lower.endsWith(".invalid") || lower.endsWith("@example.com");
     }
 
     private void markFailed(ClaimedMail claimed) {

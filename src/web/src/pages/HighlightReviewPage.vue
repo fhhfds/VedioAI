@@ -4,13 +4,21 @@ import { useRoute } from 'vue-router'
 
 import { AuthApiError } from '@/api/auth'
 import {
+  applyHighlightCandidates,
+  createHighlightCandidates,
   createHighlightExport,
+  createHighlightRevision,
   downloadHighlightExport,
+  fetchHighlightCandidateJob,
   fetchHighlightExport,
+  fetchHighlightRevisions,
   fetchHighlightSet,
+  restoreHighlightRevision,
   saveHighlightSet,
+  type HighlightCandidateJob,
   type HighlightExport,
   type HighlightItem,
+  type HighlightRevision,
   type HighlightStatus,
 } from '@/api/highlights'
 import { fetchMediaList, fetchPlaybackTicket, type MediaSummary } from '@/api/media'
@@ -49,6 +57,17 @@ const exportStatus = ref<'IDLE' | HighlightExport['status']>('IDLE')
 const exportId = ref('')
 const exportFileName = ref('')
 const exportError = ref('')
+const candidateCount = ref(5)
+const candidateJob = ref<HighlightCandidateJob | null>(null)
+const candidateSelected = ref<string[]>([])
+const candidateError = ref('')
+const candidateRequesting = ref(false)
+const revisions = ref<HighlightRevision[]>([])
+const selectedRevisionId = ref('')
+const revisionLoading = ref(false)
+const savingRevision = ref(false)
+const restoringRevision = ref(false)
+const revisionError = ref('')
 
 const selectedMedia = computed(() =>
   mediaList.value.find((item) => item.mediaId === selectedMediaId.value) ?? null,
@@ -77,6 +96,15 @@ const dirty = computed(() =>
 const exporting = computed(() =>
   exportStatus.value === 'QUEUED' || exportStatus.value === 'RUNNING',
 )
+const candidateGenerating = computed(() =>
+  candidateJob.value?.status === 'QUEUED' || candidateJob.value?.status === 'RUNNING',
+)
+const allCandidatesSelected = computed(() =>
+  (candidateJob.value?.candidates.length ?? 0) > 0
+  && candidateJob.value?.candidates.every(
+    (candidate) => candidateSelected.value.includes(candidate.candidateId),
+  ) === true,
+)
 
 const rulerTicks = computed(() => {
   const total = effectiveDuration.value
@@ -95,6 +123,9 @@ let saveTimer: number | undefined
 let saveInFlight: Promise<boolean> | null = null
 let exportTimer: number | undefined
 let exportSequence = 0
+let candidateTimer: number | undefined
+let candidateSequence = 0
+let revisionSequence = 0
 
 async function loadMedia() {
   loadingList.value = true
@@ -145,6 +176,7 @@ async function loadTicket(mediaId: string) {
 watch(selectedMediaId, (id) => {
   cancelSaveTimer()
   resetExport()
+  resetCandidates()
   void loadTicket(id)
   void loadHighlights(id)
 })
@@ -166,6 +198,10 @@ async function loadHighlights(mediaId: string) {
   savedSignature.value = ''
   saveError.value = ''
   notice.value = ''
+  revisionSequence += 1
+  revisions.value = []
+  selectedRevisionId.value = ''
+  revisionError.value = ''
   if (!mediaId) return
 
   try {
@@ -175,6 +211,7 @@ async function loadHighlights(mediaId: string) {
     markers.value = view.items.map(toMarker)
     savedSignature.value = signature(markers.value)
     setLoaded.value = true
+    void loadRevisions(mediaId)
   } catch (error) {
     if (seq !== setSequence) return
     saveError.value = error instanceof AuthApiError ? error.message : '无法加载高光打点'
@@ -298,6 +335,159 @@ async function downloadExport() {
   }
 }
 
+async function loadRevisions(mediaId: string) {
+  const seq = ++revisionSequence
+  revisionLoading.value = true
+  revisionError.value = ''
+  try {
+    const list = await fetchHighlightRevisions(mediaId)
+    if (seq !== revisionSequence || mediaId !== selectedMediaId.value) return
+    revisions.value = list
+    const selected = list.some((item) => item.revisionId === selectedRevisionId.value)
+    if (!selected) {
+      selectedRevisionId.value = list[0]?.revisionId ?? ''
+    }
+  } catch (error) {
+    if (seq !== revisionSequence) return
+    revisionError.value = error instanceof AuthApiError ? error.message : '无法加载高光版本'
+  } finally {
+    if (seq === revisionSequence) revisionLoading.value = false
+  }
+}
+
+async function saveRevision() {
+  if (!selectedMediaId.value || !setLoaded.value || savingRevision.value) return
+  const saved = await saveMarkers()
+  if (!saved) return
+  savingRevision.value = true
+  revisionError.value = ''
+  try {
+    const revisionRow = await createHighlightRevision(selectedMediaId.value)
+    selectedRevisionId.value = revisionRow.revisionId
+    await loadRevisions(selectedMediaId.value)
+    notice.value = `已保存高光版本 v${revisionRow.revisionNo}`
+  } catch (error) {
+    revisionError.value = error instanceof AuthApiError ? error.message : '保存版本失败'
+  } finally {
+    savingRevision.value = false
+  }
+}
+
+async function restoreRevision() {
+  if (!selectedRevisionId.value || restoringRevision.value) return
+  restoringRevision.value = true
+  revisionError.value = ''
+  try {
+    const result = await restoreHighlightRevision(
+      selectedRevisionId.value,
+      revision.value,
+    )
+    markers.value = result.set.items.map(toMarker)
+    revision.value = result.set.revision
+    savedSignature.value = signature(markers.value)
+    notice.value = '已恢复所选版本'
+  } catch (error) {
+    revisionError.value = error instanceof AuthApiError ? error.message : '恢复版本失败'
+  } finally {
+    restoringRevision.value = false
+  }
+}
+
+async function requestCandidates() {
+  if (!selectedMediaId.value || candidateRequesting.value || candidateGenerating.value) {
+    return
+  }
+  resetCandidates()
+  candidateRequesting.value = true
+  try {
+    const job = await createHighlightCandidates(
+      selectedMediaId.value,
+      candidateCount.value,
+    )
+    candidateJob.value = job
+    pollCandidates(job.jobId)
+  } catch (error) {
+    candidateError.value = error instanceof AuthApiError ? error.message : '无法生成高光候选'
+  } finally {
+    candidateRequesting.value = false
+  }
+}
+
+function pollCandidates(jobId: string) {
+  const seq = ++candidateSequence
+  const tick = async () => {
+    if (seq !== candidateSequence) return
+    try {
+      const job = await fetchHighlightCandidateJob(jobId)
+      if (seq !== candidateSequence) return
+      candidateJob.value = job
+      if (job.status === 'QUEUED' || job.status === 'RUNNING') {
+        candidateTimer = window.setTimeout(tick, 2000)
+      } else if (job.status === 'SUCCEEDED') {
+        candidateSelected.value = job.candidates.map((candidate) => candidate.candidateId)
+      } else {
+        candidateError.value = job.failureMessage || '高光候选生成失败'
+      }
+    } catch (error) {
+      if (seq !== candidateSequence) return
+      candidateError.value = error instanceof AuthApiError ? error.message : '无法读取候选进度'
+    }
+  }
+  void tick()
+}
+
+function toggleCandidate(candidateId: string) {
+  candidateSelected.value = candidateSelected.value.includes(candidateId)
+    ? candidateSelected.value.filter((id) => id !== candidateId)
+    : [...candidateSelected.value, candidateId]
+}
+
+function selectAllCandidates() {
+  if (!candidateJob.value) return
+  candidateSelected.value = allCandidatesSelected.value
+    ? []
+    : candidateJob.value.candidates.map((candidate) => candidate.candidateId)
+}
+
+async function applyCandidates() {
+  if (!candidateJob.value || candidateSelected.value.length === 0) return
+  const saved = await saveMarkers()
+  if (!saved) return
+  try {
+    const result = await applyHighlightCandidates(
+      candidateJob.value.jobId,
+      revision.value,
+      candidateSelected.value,
+    )
+    markers.value = result.set.items.map(toMarker)
+    revision.value = result.set.revision
+    savedSignature.value = signature(markers.value)
+    notice.value = result.added > 0
+      ? `已导入 ${result.added} 条候选${result.skipped > 0 ? `，跳过 ${result.skipped} 条重复` : ''}`
+      : `没有导入：${result.skipped} 条与现有点位重复`
+    resetCandidates()
+  } catch (error) {
+    candidateError.value = error instanceof AuthApiError ? error.message : '导入候选失败'
+  }
+}
+
+function resetCandidates() {
+  candidateSequence += 1
+  if (candidateTimer !== undefined) {
+    window.clearTimeout(candidateTimer)
+    candidateTimer = undefined
+  }
+  candidateJob.value = null
+  candidateSelected.value = []
+  candidateError.value = ''
+}
+
+function candidateSourceLabel(source: string | null) {
+  if (source === 'AI') return 'AI'
+  if (source === 'TRANSCRIPT') return '字幕'
+  return source ?? ''
+}
+
 function toMarker(item: HighlightItem): HighlightMarker {
   return {
     id: item.itemId,
@@ -308,11 +498,35 @@ function toMarker(item: HighlightItem): HighlightMarker {
   }
 }
 
+function normalizeMarker(item: HighlightMarker) {
+  const total = effectiveDuration.value
+  let start = Number(item.startSec)
+  if (!Number.isFinite(start)) start = 0
+  start = Math.max(0, Math.round(start * 10) / 10)
+  if (total > 0) {
+    start = Math.min(start, Math.max(0, total - 0.1))
+  }
+  let end = Number(item.endSec)
+  if (!Number.isFinite(end) || end <= start) {
+    end = start + 1
+  }
+  end = Math.round(end * 10) / 10
+  if (total > 0) {
+    end = Math.min(total, end)
+  }
+  item.startSec = start
+  item.endSec = Math.max(start + 0.1, end)
+}
+
 function toApiItem(item: HighlightMarker): HighlightItem {
+  const startSec = Number.isFinite(item.startSec) ? item.startSec : 0
+  const endSec = Number.isFinite(item.endSec)
+    ? Math.max(startSec + 0.1, item.endSec)
+    : startSec + 1
   return {
     itemId: item.id,
-    startMs: Math.round(item.startSec * 1000),
-    endMs: Math.round(item.endSec * 1000),
+    startMs: Math.round(startSec * 1000),
+    endMs: Math.round(endSec * 1000),
     title: item.title.trim() || '未命名片段',
     status: item.status.toUpperCase() as HighlightStatus,
   }
@@ -434,6 +648,7 @@ onUnmounted(() => {
   ticketSequence += 1
   cancelSaveTimer()
   resetExport()
+  resetCandidates()
 })
 </script>
 
@@ -459,6 +674,21 @@ onUnmounted(() => {
         >
           {{ saving ? '保存中…' : dirty ? '保存' : '已保存' }}
         </button>
+        <select
+          v-model.number="candidateCount"
+          class="studio-select candidate-count"
+          aria-label="候选数量"
+        >
+          <option v-for="n in 10" :key="n" :value="n">{{ n }} 条</option>
+        </select>
+        <button
+          class="btn-ghost"
+          type="button"
+          :disabled="candidateRequesting || candidateGenerating || !selectedMediaId"
+          @click="requestCandidates"
+        >
+          {{ candidateGenerating ? '寻找中…' : 'AI 找高光' }}
+        </button>
         <button
           v-if="exportStatus === 'SUCCEEDED'"
           class="primary"
@@ -479,8 +709,8 @@ onUnmounted(() => {
       </div>
     </header>
 
-    <p v-if="saveError || exportError" class="auth-message auth-field-error" role="alert">
-      {{ saveError || exportError }}
+    <p v-if="saveError || exportError || revisionError" class="auth-message auth-field-error" role="alert">
+      {{ saveError || exportError || revisionError }}
     </p>
     <p v-else-if="notice" class="auth-message" role="status">{{ notice }}</p>
 
@@ -600,6 +830,89 @@ onUnmounted(() => {
           <span class="mono markers-count">{{ markers.length }}</span>
         </div>
 
+        <div class="revision-bar">
+          <select
+            v-model="selectedRevisionId"
+            class="revision-select"
+            aria-label="高光版本"
+            :disabled="revisionLoading || revisions.length === 0"
+          >
+            <option v-if="revisions.length === 0" value="">暂无版本</option>
+            <option
+              v-for="rev in revisions"
+              :key="rev.revisionId"
+              :value="rev.revisionId"
+            >v{{ rev.revisionNo }} · {{ rev.itemCount }} 条</option>
+          </select>
+          <button
+            class="btn-ghost revision-btn"
+            type="button"
+            :disabled="savingRevision || !setLoaded"
+            @click="saveRevision"
+          >
+            {{ savingRevision ? '保存中…' : '保存版本' }}
+          </button>
+          <button
+            class="btn-ghost revision-btn"
+            type="button"
+            :disabled="!selectedRevisionId || restoringRevision"
+            @click="restoreRevision"
+          >
+            {{ restoringRevision ? '恢复中…' : '恢复' }}
+          </button>
+        </div>
+
+        <section v-if="candidateJob || candidateError" class="candidate-panel">
+          <div class="candidate-head">
+            <strong>高光候选</strong>
+            <button class="marker-remove" type="button" aria-label="关闭候选" @click="resetCandidates">×</button>
+          </div>
+
+          <p v-if="candidateGenerating" class="candidate-status">正在分析字幕…</p>
+          <p v-else-if="candidateError" class="candidate-error" role="alert">{{ candidateError }}</p>
+          <template v-else-if="candidateJob?.status === 'SUCCEEDED'">
+            <p class="candidate-meta">
+              {{ candidateSourceLabel(candidateJob.source) }} ·
+              实际 {{ candidateJob.actualCount }} / 请求 {{ candidateJob.requestedCount }}
+            </p>
+            <ul class="candidate-list">
+              <li
+                v-for="candidate in candidateJob.candidates"
+                :key="candidate.candidateId"
+                class="candidate-item"
+              >
+                <label class="candidate-check">
+                  <input
+                    type="checkbox"
+                    :checked="candidateSelected.includes(candidate.candidateId)"
+                    @change="toggleCandidate(candidate.candidateId)"
+                  >
+                  <span class="mono">{{ formatClock(candidate.startMs / 1000) }} – {{ formatClock(candidate.endMs / 1000) }}</span>
+                </label>
+                <button
+                  class="candidate-title"
+                  type="button"
+                  @click="seekTo(candidate.startMs / 1000)"
+                >{{ candidate.title }}</button>
+                <p v-if="candidate.reason">{{ candidate.reason }}</p>
+              </li>
+            </ul>
+            <div class="candidate-actions">
+              <button class="btn-ghost" type="button" @click="selectAllCandidates">
+                {{ allCandidatesSelected ? '取消全选' : '全选' }}
+              </button>
+              <button
+                class="primary"
+                type="button"
+                :disabled="candidateSelected.length === 0"
+                @click="applyCandidates"
+              >
+                导入选中 ({{ candidateSelected.length }})
+              </button>
+            </div>
+          </template>
+        </section>
+
         <div v-if="markers.length === 0" class="markers-empty">
           <p>暂无高光片段</p>
           <button class="btn-ghost" type="button" :disabled="effectiveDuration <= 0" @click="addMarkerAtPlayhead">
@@ -615,7 +928,29 @@ onUnmounted(() => {
             @click="seekTo(item.startSec)"
           >
             <div class="marker-top">
-              <span class="mono marker-range">{{ formatClock(item.startSec) }} – {{ formatClock(item.endSec) }}</span>
+              <div class="marker-range-edit">
+                <input
+                  v-model.number="item.startSec"
+                  class="marker-time-input mono"
+                  type="number"
+                  min="0"
+                  step="0.1"
+                  aria-label="开始秒"
+                  @input="normalizeMarker(item)"
+                  @click.stop
+                >
+                <span>–</span>
+                <input
+                  v-model.number="item.endSec"
+                  class="marker-time-input mono"
+                  type="number"
+                  min="0"
+                  step="0.1"
+                  aria-label="结束秒"
+                  @input="normalizeMarker(item)"
+                  @click.stop
+                >
+              </div>
               <button class="marker-remove" type="button" aria-label="移除打点" @click.stop="removeMarker(item.id)">×</button>
             </div>
             <input
@@ -661,6 +996,10 @@ onUnmounted(() => {
   background: var(--panel);
   color: var(--text);
   font-size: 13px;
+}
+
+.candidate-count {
+  max-width: 82px;
 }
 
 .amber-dot {
@@ -940,6 +1279,31 @@ onUnmounted(() => {
   font-size: 14px;
 }
 
+.revision-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.revision-select {
+  min-width: 140px;
+  height: 28px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 11.5px;
+}
+
+.revision-btn {
+  min-height: 28px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+
 .markers-count {
   color: var(--muted);
   font-size: 12px;
@@ -957,6 +1321,102 @@ onUnmounted(() => {
   margin: 0;
   color: var(--muted);
   font-size: 13px;
+}
+
+.candidate-panel {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px;
+  border: 1px solid var(--amber-line);
+  border-radius: 10px;
+  background: var(--amber-soft);
+}
+
+.candidate-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.candidate-head strong {
+  font-size: 12.5px;
+}
+
+.candidate-status,
+.candidate-meta {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.candidate-error {
+  margin: 0;
+  color: var(--error);
+  font-size: 12px;
+}
+
+.candidate-list {
+  display: grid;
+  gap: 7px;
+  max-height: 260px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.candidate-item {
+  display: grid;
+  gap: 3px;
+  padding: 7px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.candidate-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--amber);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.candidate-title {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 560;
+  text-align: left;
+  cursor: pointer;
+}
+
+.candidate-title:hover {
+  color: var(--amber);
+}
+
+.candidate-item p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.candidate-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.candidate-actions .btn-ghost,
+.candidate-actions .primary {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
 }
 
 .markers-list {
@@ -994,9 +1454,29 @@ onUnmounted(() => {
   gap: 8px;
 }
 
-.marker-range {
+.marker-range-edit {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.marker-time-input {
+  width: 56px;
+  height: 24px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--panel);
   color: var(--amber);
-  font-size: 11.5px;
+  font-size: 11px;
+  text-align: right;
+}
+
+.marker-time-input:focus {
+  border-color: var(--line-strong);
+  outline: none;
 }
 
 .marker-remove {

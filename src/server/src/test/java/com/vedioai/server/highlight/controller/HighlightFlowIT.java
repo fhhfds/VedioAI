@@ -17,10 +17,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
+import com.vedioai.server.artifact.service.ArtifactService;
 import com.vedioai.server.artifact.worker.ArtifactCleanupWorker;
 import com.vedioai.server.auth.controller.IdentityIntegrationTestBase;
 import com.vedioai.server.auth.controller.TestAccountClient;
+import com.vedioai.server.highlight.worker.HighlightCandidateWorker;
 import com.vedioai.server.highlight.worker.HighlightExportWorker;
+import com.vedioai.server.publish.worker.PublishWorker;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -42,7 +45,10 @@ import org.springframework.jdbc.support.KeyHolder;
                 "vedioai.analysis.api-key=",
                 "vedioai.analysis.asr-enabled=false",
                 "vedioai.highlight.worker-enabled=false",
-                "vedioai.artifact.cleanup-enabled=false"
+                "vedioai.highlight.candidate-worker-enabled=false",
+                "vedioai.artifact.cleanup-enabled=false",
+                "vedioai.publish.worker-enabled=false",
+                "vedioai.publish.local-root=./target/publish-test"
         })
 class HighlightFlowIT extends IdentityIntegrationTestBase {
 
@@ -52,8 +58,20 @@ class HighlightFlowIT extends IdentityIntegrationTestBase {
     @Autowired
     private ArtifactCleanupWorker artifactCleanupWorker;
 
+    @Autowired
+    private HighlightCandidateWorker highlightCandidateWorker;
+
+    @Autowired
+    private PublishWorker publishWorker;
+
+    @Autowired
+    private ArtifactService artifactService;
+
     @Value("${vedioai.media.storage-root}")
     private String storageRoot;
+
+    @Value("${vedioai.publish.local-root}")
+    private String publishRoot;
 
     @Test
     void highlightSaveAndExportFlow() throws Exception {
@@ -199,6 +217,196 @@ class HighlightFlowIT extends IdentityIntegrationTestBase {
         assertEquals(404, otherClient.get("/api/highlights/exports/" + exportId).status());
 
         Files.deleteIfExists(Path.of(storageRoot).resolve(objectKey));
+    }
+
+    @Test
+    void highlightCandidatesGenerateAndApply() throws Exception {
+        RegisteredUser owner = registerUser("候选用户");
+        RegisteredUser other = registerUser("候选其他用户");
+        String objectKey = "tests/highlight-candidate-" + UUID.randomUUID() + ".mp4";
+        createVideo(objectKey);
+        String mediaId = createReadyMedia(owner.userId(), objectKey);
+        createAnalysis(owner.userId(), mediaId);
+
+        TestAccountClient client = loggedIn(owner.email(), owner.password());
+        TestAccountClient otherClient = loggedIn(other.email(), other.password());
+
+        assertEquals(400, client.post(
+                "/api/highlights/candidate-jobs",
+                "{\"mediaId\":\"" + mediaId + "\",\"count\":0}").status());
+
+        TestAccountClient.Response submitted = client.post(
+                "/api/highlights/candidate-jobs",
+                "{\"mediaId\":\"" + mediaId + "\",\"count\":2}");
+        assertEquals(202, submitted.status(), submitted.body());
+        String jobId = TestAccountClient.jsonString(submitted.body(), "jobId");
+        assertNotNull(jobId);
+
+        jdbcTemplate.update(
+                """
+                UPDATE highlight_candidate_job
+                SET lease_until = DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 1 DAY)
+                WHERE status = 'QUEUED' AND job_uid <> ?
+                """,
+                jobId);
+        assertTrue(highlightCandidateWorker.runOnce());
+
+        TestAccountClient.Response job = client.get(
+                "/api/highlights/candidate-jobs/" + jobId);
+        assertEquals(200, job.status(), job.body());
+        assertTrue(job.body().contains("\"status\":\"SUCCEEDED\""));
+        assertTrue(job.body().contains("\"source\":\"TRANSCRIPT\""));
+        String candidateId = TestAccountClient.jsonString(job.body(), "candidateId");
+        assertNotNull(candidateId);
+
+        TestAccountClient.Response applied = client.post(
+                "/api/highlights/candidate-jobs/" + jobId + "/apply",
+                "{\"expectedRevision\":0,\"itemIds\":[\"" + candidateId + "\"]}");
+        assertEquals(200, applied.status(), applied.body());
+        assertTrue(applied.body().contains("\"added\":1"));
+        assertTrue(applied.body().contains("\"revision\":1"));
+        assertTrue(applied.body().contains("\"status\":\"PENDING\""));
+
+        TestAccountClient.Response appliedAgain = client.post(
+                "/api/highlights/candidate-jobs/" + jobId + "/apply",
+                "{\"expectedRevision\":1,\"itemIds\":[\"" + candidateId + "\"]}");
+        assertEquals(200, appliedAgain.status(), appliedAgain.body());
+        assertTrue(appliedAgain.body().contains("\"added\":0"));
+        assertTrue(appliedAgain.body().contains("\"skipped\":1"));
+
+        TestAccountClient.Response revision = client.post(
+                "/api/highlights/revisions",
+                "{\"mediaId\":\"" + mediaId + "\"}");
+        assertEquals(200, revision.status(), revision.body());
+        String revisionId = TestAccountClient.jsonString(revision.body(), "revisionId");
+        assertNotNull(revisionId);
+
+        TestAccountClient.Response revisionList = client.get(
+                "/api/highlights/revisions?mediaId=" + mediaId);
+        assertEquals(200, revisionList.status(), revisionList.body());
+        assertTrue(revisionList.body().contains(revisionId));
+
+        assertEquals(409, client.post(
+                "/api/highlights/revisions/" + revisionId + "/restore",
+                "{\"expectedRevision\":0}").status());
+        TestAccountClient.Response restored = client.post(
+                "/api/highlights/revisions/" + revisionId + "/restore",
+                "{\"expectedRevision\":1}");
+        assertEquals(200, restored.status(), restored.body());
+        assertTrue(restored.body().contains("\"revision\":2"));
+
+        assertEquals(404, otherClient.get(
+                "/api/highlights/candidate-jobs/" + jobId).status());
+
+        Files.deleteIfExists(Path.of(storageRoot).resolve(objectKey));
+    }
+
+    private void createAnalysis(String ownerId, String mediaId) {
+        jdbcTemplate.update(
+                """
+                INSERT INTO analysis_run
+                    (run_uid, owner_id, media_id, goal, model, status, stage,
+                     transcript, report_json, finished_at)
+                VALUES (?, ?, (SELECT id FROM media WHERE media_uid = ?),
+                        '候选测试', 'deepseek-ai/DeepSeek-V3.2', 'SUCCEEDED', 'DONE',
+                        '第一句话。第二句话。第三句话。第四句话。',
+                        JSON_OBJECT('summary', '候选摘要'), UTC_TIMESTAMP(3))
+                """,
+                "ana_candidate_" + UUID.randomUUID().toString().replace("-", ""),
+                ownerId,
+                mediaId);
+    }
+
+    @Test
+    void publishLocalOutboxFlow() throws Exception {
+        RegisteredUser owner = registerUser("发布用户");
+        RegisteredUser other = registerUser("发布其他用户");
+        String objectKey = "tests/publish-" + UUID.randomUUID() + ".mp4";
+        createVideo(objectKey);
+        String mediaId = createReadyMedia(owner.userId(), objectKey);
+        String artifactId = createArtifact(owner.userId(), mediaId);
+
+        TestAccountClient client = loggedIn(owner.email(), owner.password());
+        TestAccountClient otherClient = loggedIn(other.email(), other.password());
+
+        TestAccountClient.Response target = client.post(
+                "/api/publish-targets",
+                "{\"name\":\"本地发布\"}");
+        assertEquals(200, target.status(), target.body());
+        String targetId = TestAccountClient.jsonString(target.body(), "targetId");
+        assertNotNull(targetId);
+
+        TestAccountClient.Response batch = client.post(
+                "/api/publish-batches",
+                "{\"targetId\":\"" + targetId + "\",\"artifactIds\":[\""
+                        + artifactId + "\"]}");
+        assertEquals(202, batch.status(), batch.body());
+        String batchId = TestAccountClient.jsonString(batch.body(), "batchId");
+        assertNotNull(batchId);
+
+        jdbcTemplate.update(
+                """
+                UPDATE publish_batch
+                SET lease_until = DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 1 DAY)
+                WHERE status = 'QUEUED' AND batch_uid <> ?
+                """,
+                batchId);
+        assertTrue(publishWorker.runOnce());
+
+        TestAccountClient.Response done = client.get("/api/publish-batches/" + batchId);
+        assertEquals(200, done.status(), done.body());
+        assertTrue(done.body().contains("\"status\":\"SUCCEEDED\""));
+        assertTrue(done.body().contains("\"status\":\"SENT\""));
+
+        Path outbox = Path.of(publishRoot).toAbsolutePath()
+                .resolve(owner.userId())
+                .resolve(batchId);
+        assertTrue(Files.isDirectory(outbox));
+        try (var files = Files.list(outbox)) {
+            assertTrue(files.anyMatch(path -> path.toString().endsWith(".receipt.json")));
+        }
+
+        assertEquals(409, client.post(
+                "/api/publish-batches/" + batchId + "/retry", "{}").status());
+        assertEquals(404, otherClient.get("/api/publish-batches/" + batchId).status());
+
+        Files.deleteIfExists(Path.of(storageRoot).resolve(objectKey));
+        try (var paths = Files.walk(outbox)) {
+            paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (Exception ignored) {
+                    // Best-effort test cleanup.
+                }
+            });
+        }
+    }
+
+    private String createArtifact(String ownerId, String mediaId) throws Exception {
+
+        String objectKey = "tests/artifact-" + UUID.randomUUID() + ".zip";
+        Path file = Path.of(storageRoot).resolve(objectKey).toAbsolutePath().normalize();
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, "artifact-bytes");
+        Long mediaRowId = jdbcTemplate.queryForObject(
+                "SELECT id FROM media WHERE media_uid = ?",
+                Long.class,
+                mediaId);
+        String sourceUid = "publish_" + UUID.randomUUID();
+        artifactService.register(
+                ownerId,
+                mediaRowId,
+                "SUBTITLE",
+                "TEST",
+                sourceUid,
+                objectKey,
+                "application/zip",
+                "publish-test.zip",
+                Files.size(file));
+        return jdbcTemplate.queryForObject(
+                "SELECT artifact_uid FROM artifact WHERE source_uid = ?",
+                String.class,
+                sourceUid);
     }
 
     private void createVideo(String objectKey) throws Exception {

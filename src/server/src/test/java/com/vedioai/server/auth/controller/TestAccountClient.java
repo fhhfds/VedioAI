@@ -57,6 +57,23 @@ public final class TestAccountClient {
         return request("GET", path, null, false);
     }
 
+    public BinaryResponse postBytes(String path, String body) throws Exception {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(base + path))
+                .timeout(Duration.ofSeconds(30))
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .header("Content-Type", "application/json");
+        if (cookie != null) {
+            builder.header("Cookie", cookie);
+        }
+        if (csrf != null) {
+            builder.header("X-CSRF-TOKEN", csrf);
+        }
+        HttpResponse<byte[]> response = client.send(
+                builder.build(), HttpResponse.BodyHandlers.ofByteArray());
+        storeSessionCookie(response.headers().allValues("set-cookie"));
+        return new BinaryResponse(response.statusCode(), response.body());
+    }
+
     public BinaryResponse getBytes(String path) throws Exception {
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(base + path))
                 .timeout(Duration.ofSeconds(30))
