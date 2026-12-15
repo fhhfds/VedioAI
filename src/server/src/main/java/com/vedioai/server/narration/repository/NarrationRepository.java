@@ -188,6 +188,8 @@ public class NarrationRepository {
                 SELECT p.id, p.project_uid, p.owner_id, p.media_id, p.status,
                        p.revision, p.voice, p.speed, p.ducking_db,
                        p.attempt_no, p.max_attempts, p.fence_token,
+                       TIMESTAMPDIFF(MICROSECOND, p.created_at, UTC_TIMESTAMP(3)) DIV 1000
+                           AS queue_wait_ms,
                        m.media_uid, m.display_name, m.duration_ms
                 FROM narration_project p
                 JOIN media m ON m.id = p.media_id
@@ -212,7 +214,8 @@ public class NarrationRepository {
                         rs.getLong("fence_token"),
                         rs.getString("media_uid"),
                         rs.getString("display_name"),
-                        rs.getLong("duration_ms")));
+                        rs.getLong("duration_ms"),
+                        rs.getLong("queue_wait_ms")));
         if (rows.isEmpty()) {
             return Optional.empty();
         }
@@ -259,7 +262,21 @@ public class NarrationRepository {
                 nextFence,
                 job.mediaUid(),
                 job.displayName(),
-                job.durationMs()));
+                job.durationMs(),
+                job.queueWaitMs()));
+    }
+
+    public boolean renewProjectLease(long id, long fenceToken, int extendSeconds) {
+        return jdbcTemplate.update(
+                """
+                UPDATE narration_project
+                SET lease_until = DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? SECOND),
+                    updated_at = UTC_TIMESTAMP(3)
+                WHERE id = ? AND fence_token = ? AND status = 'GENERATING'
+                """,
+                extendSeconds,
+                id,
+                fenceToken) == 1;
     }
 
     @Transactional
@@ -531,6 +548,8 @@ public class NarrationRepository {
                 SELECT r.id, r.render_uid, r.owner_id, r.project_id, r.media_id,
                        r.project_revision, r.segment_count, r.snapshot_json,
                        r.attempt_no, r.max_attempts, r.fence_token,
+                       TIMESTAMPDIFF(MICROSECOND, r.created_at, UTC_TIMESTAMP(3)) DIV 1000
+                           AS queue_wait_ms,
                        m.media_uid, m.display_name, m.duration_ms, m.status AS media_status,
                        fa.object_key, m.audio_codec
                 FROM narration_render r
@@ -560,7 +579,8 @@ public class NarrationRepository {
                         rs.getLong("duration_ms"),
                         rs.getString("media_status"),
                         rs.getString("object_key"),
-                        rs.getString("audio_codec")));
+                        rs.getString("audio_codec"),
+                        rs.getLong("queue_wait_ms")));
         if (rows.isEmpty()) {
             return Optional.empty();
         }
@@ -616,7 +636,21 @@ public class NarrationRepository {
                 job.durationMs(),
                 job.mediaStatus(),
                 job.objectKey(),
-                job.audioCodec()));
+                job.audioCodec(),
+                job.queueWaitMs()));
+    }
+
+    public boolean renewRenderLease(long id, long fenceToken, int extendSeconds) {
+        return jdbcTemplate.update(
+                """
+                UPDATE narration_render
+                SET lease_until = DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? SECOND),
+                    updated_at = UTC_TIMESTAMP(3)
+                WHERE id = ? AND fence_token = ? AND status = 'RUNNING'
+                """,
+                extendSeconds,
+                id,
+                fenceToken) == 1;
     }
 
     public void updateRenderStage(RenderJob job, String stage) {
@@ -751,7 +785,8 @@ public class NarrationRepository {
             long fenceToken,
             String mediaUid,
             String displayName,
-            long durationMs) {
+            long durationMs,
+            long queueWaitMs) {
     }
 
     public record AnalysisContext(String transcript, String summary) {
@@ -822,6 +857,7 @@ public class NarrationRepository {
             long durationMs,
             String mediaStatus,
             String objectKey,
-            String audioCodec) {
+            String audioCodec,
+            long queueWaitMs) {
     }
 }

@@ -19,6 +19,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class SessionGuardService {
 
+    public static final String GUARD_ATTRIBUTE = SessionGuardService.class.getName() + ".guard";
+
     private final JdbcTemplate jdbcTemplate;
 
     public SessionGuardService(JdbcTemplate jdbcTemplate) {
@@ -208,7 +210,6 @@ public class SessionGuardService {
                 WHERE g.user_id = ?
                   AND g.session_uid = ?
                   AND g.session_id_sha256 = ?
-                FOR UPDATE
                 """,
                 userId,
                 sessionUid,
@@ -247,6 +248,8 @@ public class SessionGuardService {
                 UPDATE auth_session_guard
                 SET last_seen_at = UTC_TIMESTAMP(3), updated_at = UTC_TIMESTAMP(3)
                 WHERE id = ?
+                  AND (last_seen_at IS NULL
+                       OR last_seen_at < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 60 SECOND))
                 """,
                 ((Number) row.get("id")).longValue());
 

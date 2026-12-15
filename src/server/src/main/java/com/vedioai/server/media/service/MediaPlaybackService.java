@@ -42,7 +42,7 @@ public class MediaPlaybackService {
     public PlaybackTicketView issue(
             CurrentActor actor,
             String mediaId,
-            String frameworkSessionId) {
+            SessionGuardRecord guard) {
 
         PlaybackStatus status = playbackRepository.findStatus(actor.ownerId(), mediaId);
         if (status == null) {
@@ -56,8 +56,6 @@ public class MediaPlaybackService {
                     HttpStatus.CONFLICT, "MEDIA_NOT_READY", "素材尚未就绪");
         }
 
-        SessionGuardRecord guard = sessionGuardService.requireActive(
-                actor.userId(), actor.sessionUid(), frameworkSessionId);
         Instant expiresAt = Instant.now().plus(properties.getPlaybackTicketTtl());
         if (expiresAt.isAfter(guard.absoluteExpiresAt())) {
             expiresAt = guard.absoluteExpiresAt();

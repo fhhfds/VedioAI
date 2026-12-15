@@ -3,6 +3,8 @@ package com.vedioai.server.media.controller;
 import java.io.IOException;
 import java.io.InputStream;
 
+import com.vedioai.server.auth.security.SessionGuardRecord;
+import com.vedioai.server.auth.security.SessionGuardService;
 import com.vedioai.server.common.api.ApiResponse;
 import com.vedioai.server.common.identity.CurrentActor;
 import com.vedioai.server.common.identity.CurrentActorProvider;
@@ -15,7 +17,6 @@ import com.vedioai.server.media.service.MediaPlaybackService;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import jakarta.servlet.http.HttpSession;
 import jakarta.validation.constraints.Size;
 
 import org.springframework.http.HttpHeaders;
@@ -56,13 +57,14 @@ public class MediaPlaybackController {
 
         response.setHeader("Cache-Control", "no-store");
         CurrentActor actor = currentActorProvider.requireCurrentActor();
-        HttpSession session = request.getSession(false);
-        if (session == null) {
+        SessionGuardRecord guard = (SessionGuardRecord) request.getAttribute(
+                SessionGuardService.GUARD_ATTRIBUTE);
+        if (guard == null) {
             throw new MediaApiException(
                     HttpStatus.UNAUTHORIZED, "SESSION_EXPIRED", "登录已失效");
         }
         return new ApiResponse<>(
-                playbackService.issue(actor, mediaId, session.getId()),
+                playbackService.issue(actor, mediaId, guard),
                 TraceIdFilter.traceId(request));
     }
 

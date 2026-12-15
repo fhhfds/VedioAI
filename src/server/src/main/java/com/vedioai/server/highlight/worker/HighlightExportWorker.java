@@ -21,6 +21,8 @@ import java.util.zip.ZipOutputStream;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.vedioai.server.artifact.service.ArtifactService;
+import com.vedioai.server.common.async.JobLeaseRenewer;
+import com.vedioai.server.common.async.WorkerRunner;
 import com.vedioai.server.highlight.domain.HighlightItem;
 import com.vedioai.server.highlight.repository.HighlightRepository;
 import com.vedioai.server.highlight.repository.HighlightRepository.ExportJob;
@@ -43,28 +45,32 @@ public class HighlightExportWorker {
     private final ArtifactService artifactService;
     private final ObjectMapper objectMapper;
     private final boolean workerEnabled;
+    private final WorkerRunner workerRunner;
+    private final JobLeaseRenewer leaseRenewer;
 
     public HighlightExportWorker(
             HighlightRepository repository,
             FileStore fileStore,
             ArtifactService artifactService,
             ObjectMapper objectMapper,
-            @Value("${vedioai.highlight.worker-enabled:true}") boolean workerEnabled) {
+            @Value("${vedioai.highlight.worker-enabled:true}") boolean workerEnabled,
+            WorkerRunner workerRunner,
+            JobLeaseRenewer leaseRenewer) {
 
         this.repository = repository;
         this.fileStore = fileStore;
         this.artifactService = artifactService;
         this.objectMapper = objectMapper;
         this.workerEnabled = workerEnabled;
+        this.workerRunner = workerRunner;
+        this.leaseRenewer = leaseRenewer;
     }
 
     @Scheduled(
             fixedDelayString = "${vedioai.highlight.worker-interval-ms:3000}",
             initialDelayString = "3000")
     public void scheduledRun() {
-        if (workerEnabled) {
-            runOnce();
-        }
+        workerRunner.run("highlight-export", workerEnabled, this::runOnce);
     }
 
     public boolean runOnce() {
@@ -72,44 +78,49 @@ public class HighlightExportWorker {
         if (job == null) {
             return false;
         }
+        workerRunner.recordQueueWait("highlight-export", job.queueWaitMs());
 
-        if (!"READY".equals(job.mediaStatus()) || job.objectKey() == null) {
-            repository.fail(job, "MEDIA_NOT_READY", "素材尚未就绪");
-            return true;
-        }
-
-        Path workDir = null;
-        try {
-            List<HighlightItem> items = objectMapper.readValue(
-                    job.snapshotJson(),
-                    new TypeReference<List<HighlightItem>>() { });
-            workDir = Files.createTempDirectory("vedioai-highlight-");
-            ExportResult result = render(job, items, workDir);
-            String objectKey = "exports/highlight/" + job.exportUid() + ".zip";
-            try (var input = Files.newInputStream(result.zip())) {
-                FileStore.StoredObject stored = fileStore.storeExport(
-                        objectKey, input, Files.size(result.zip()), "application/zip");
-                artifactService.register(
-                        job.ownerId(),
-                        job.mediaId(),
-                        "HIGHLIGHT_ZIP",
-                        "HIGHLIGHT_EXPORT",
-                        job.exportUid(),
-                        stored.objectKey(),
-                        "application/zip",
-                        result.fileName(),
-                        stored.sizeBytes());
-                repository.complete(job, stored.objectKey(), stored.sizeBytes(), result.fileName());
+        try (JobLeaseRenewer.LeaseHandle ignored = leaseRenewer.register(
+                "highlight-export:" + job.id(),
+                () -> repository.renewExportLease(job.id(), job.fenceToken(), 600))) {
+            if (!"READY".equals(job.mediaStatus()) || job.objectKey() == null) {
+                repository.fail(job, "MEDIA_NOT_READY", "素材尚未就绪");
+                return true;
             }
-            return true;
-        } catch (Exception exception) {
-            repository.fail(job, "EXPORT_FAILED", "高光片段导出失败");
-            log.warn("highlight_export_failed exportId={} type={}",
-                    job.exportUid(), exception.getClass().getSimpleName());
-            return true;
-        } finally {
-            if (workDir != null) {
-                deleteQuietly(workDir);
+
+            Path workDir = null;
+            try {
+                List<HighlightItem> items = objectMapper.readValue(
+                        job.snapshotJson(),
+                        new TypeReference<List<HighlightItem>>() { });
+                workDir = Files.createTempDirectory("vedioai-highlight-");
+                ExportResult result = render(job, items, workDir);
+                String objectKey = "exports/highlight/" + job.exportUid() + ".zip";
+                try (var input = Files.newInputStream(result.zip())) {
+                    FileStore.StoredObject stored = fileStore.storeExport(
+                            objectKey, input, Files.size(result.zip()), "application/zip");
+                    artifactService.register(
+                            job.ownerId(),
+                            job.mediaId(),
+                            "HIGHLIGHT_ZIP",
+                            "HIGHLIGHT_EXPORT",
+                            job.exportUid(),
+                            stored.objectKey(),
+                            "application/zip",
+                            result.fileName(),
+                            stored.sizeBytes());
+                    repository.complete(job, stored.objectKey(), stored.sizeBytes(), result.fileName());
+                }
+                return true;
+            } catch (Exception exception) {
+                repository.fail(job, "EXPORT_FAILED", "高光片段导出失败");
+                log.warn("highlight_export_failed exportId={} type={}",
+                        job.exportUid(), exception.getClass().getSimpleName());
+                return true;
+            } finally {
+                if (workDir != null) {
+                    deleteQuietly(workDir);
+                }
             }
         }
     }

@@ -12,6 +12,8 @@ import java.util.stream.Stream;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.vedioai.server.artifact.service.ArtifactService;
+import com.vedioai.server.common.async.JobLeaseRenewer;
+import com.vedioai.server.common.async.WorkerRunner;
 import com.vedioai.server.media.storage.FileStore;
 import com.vedioai.server.narration.config.NarrationProperties;
 import com.vedioai.server.narration.domain.NarrationSegment;
@@ -38,6 +40,8 @@ public class NarrationRenderWorker {
     private final ArtifactService artifactService;
     private final ObjectMapper objectMapper;
     private final boolean workerEnabled;
+    private final WorkerRunner workerRunner;
+    private final JobLeaseRenewer leaseRenewer;
 
     public NarrationRenderWorker(
             NarrationRepository repository,
@@ -46,7 +50,9 @@ public class NarrationRenderWorker {
             FileStore fileStore,
             ArtifactService artifactService,
             ObjectMapper objectMapper,
-            @Value("${vedioai.narration.worker-enabled:true}") boolean workerEnabled) {
+            @Value("${vedioai.narration.worker-enabled:true}") boolean workerEnabled,
+            WorkerRunner workerRunner,
+            JobLeaseRenewer leaseRenewer) {
 
         this.repository = repository;
         this.tts = tts;
@@ -55,15 +61,15 @@ public class NarrationRenderWorker {
         this.artifactService = artifactService;
         this.objectMapper = objectMapper;
         this.workerEnabled = workerEnabled;
+        this.workerRunner = workerRunner;
+        this.leaseRenewer = leaseRenewer;
     }
 
     @Scheduled(
             fixedDelayString = "${vedioai.narration.worker-interval-ms:3000}",
             initialDelayString = "3000")
     public void scheduledRun() {
-        if (workerEnabled) {
-            runOnce();
-        }
+        workerRunner.run("narration-render", workerEnabled, this::runOnce);
     }
 
     public boolean runOnce() {
@@ -71,53 +77,58 @@ public class NarrationRenderWorker {
         if (job == null) {
             return false;
         }
+        workerRunner.recordQueueWait("narration-render", job.queueWaitMs());
 
-        if (!"READY".equals(job.mediaStatus()) || job.objectKey() == null) {
-            repository.failRender(job, "MEDIA_NOT_READY", "素材尚未就绪");
-            return true;
-        }
-
-        Path workDir = null;
-        try {
-            Snapshot snapshot = objectMapper.readValue(job.snapshotJson(), Snapshot.class);
-            if (snapshot.segments() == null || snapshot.segments().isEmpty()) {
-                throw new IllegalStateException("解说脚本不能为空");
+        try (JobLeaseRenewer.LeaseHandle ignored = leaseRenewer.register(
+                "narration-render:" + job.id(),
+                () -> repository.renewRenderLease(job.id(), job.fenceToken(), 900))) {
+            if (!"READY".equals(job.mediaStatus()) || job.objectKey() == null) {
+                repository.failRender(job, "MEDIA_NOT_READY", "素材尚未就绪");
+                return true;
             }
-            workDir = Files.createTempDirectory("vedioai-narration-");
-            String source = fileStore.readableSource(job.objectKey());
-            List<Path> voices = synthesize(job, snapshot, workDir);
-            repository.updateRenderStage(job, "MIXING");
-            Path output = workDir.resolve("narration.mp4");
-            mix(source, voices, snapshot, job.audioCodec(), output);
 
-            String objectKey = "exports/narration/" + job.renderUid() + ".mp4";
-            String fileName = "narration-" + job.mediaUid() + ".mp4";
-            try (var input = Files.newInputStream(output)) {
-                FileStore.StoredObject stored = fileStore.storeExport(
-                        objectKey, input, Files.size(output), "video/mp4");
-                artifactService.register(
-                        job.ownerId(),
-                        job.mediaId(),
-                        "NARRATION_MP4",
-                        "NARRATION_RENDER",
-                        job.renderUid(),
-                        stored.objectKey(),
-                        "video/mp4",
-                        fileName,
-                        stored.sizeBytes());
-                repository.completeRender(job, stored.objectKey(), stored.sizeBytes(), fileName);
-            }
-            log.info("narration_render_succeeded renderId={} segments={}",
-                    job.renderUid(), snapshot.segments().size());
-            return true;
-        } catch (Exception exception) {
-            repository.failRender(job, "RENDER_FAILED", failureMessage(exception));
-            log.warn("narration_render_failed renderId={} type={}",
-                    job.renderUid(), exception.getClass().getSimpleName());
-            return true;
-        } finally {
-            if (workDir != null) {
-                deleteQuietly(workDir);
+            Path workDir = null;
+            try {
+                Snapshot snapshot = objectMapper.readValue(job.snapshotJson(), Snapshot.class);
+                if (snapshot.segments() == null || snapshot.segments().isEmpty()) {
+                    throw new IllegalStateException("解说脚本不能为空");
+                }
+                workDir = Files.createTempDirectory("vedioai-narration-");
+                String source = fileStore.readableSource(job.objectKey());
+                List<Path> voices = synthesize(job, snapshot, workDir);
+                repository.updateRenderStage(job, "MIXING");
+                Path output = workDir.resolve("narration.mp4");
+                mix(source, voices, snapshot, job.audioCodec(), output);
+
+                String objectKey = "exports/narration/" + job.renderUid() + ".mp4";
+                String fileName = "narration-" + job.mediaUid() + ".mp4";
+                try (var input = Files.newInputStream(output)) {
+                    FileStore.StoredObject stored = fileStore.storeExport(
+                            objectKey, input, Files.size(output), "video/mp4");
+                    artifactService.register(
+                            job.ownerId(),
+                            job.mediaId(),
+                            "NARRATION_MP4",
+                            "NARRATION_RENDER",
+                            job.renderUid(),
+                            stored.objectKey(),
+                            "video/mp4",
+                            fileName,
+                            stored.sizeBytes());
+                    repository.completeRender(job, stored.objectKey(), stored.sizeBytes(), fileName);
+                }
+                log.info("narration_render_succeeded renderId={} segments={}",
+                        job.renderUid(), snapshot.segments().size());
+                return true;
+            } catch (Exception exception) {
+                repository.failRender(job, "RENDER_FAILED", failureMessage(exception));
+                log.warn("narration_render_failed renderId={} type={}",
+                        job.renderUid(), exception.getClass().getSimpleName());
+                return true;
+            } finally {
+                if (workDir != null) {
+                    deleteQuietly(workDir);
+                }
             }
         }
     }

@@ -5,6 +5,8 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 
+import com.vedioai.server.common.async.JobLeaseRenewer;
+import com.vedioai.server.common.async.WorkerRunner;
 import com.vedioai.server.narration.config.NarrationProperties;
 import com.vedioai.server.narration.domain.NarrationScriptInput;
 import com.vedioai.server.narration.domain.NarrationSegment;
@@ -28,26 +30,30 @@ public class NarrationScriptWorker {
     private final NarrationScriptGenerator generator;
     private final NarrationProperties properties;
     private final boolean workerEnabled;
+    private final WorkerRunner workerRunner;
+    private final JobLeaseRenewer leaseRenewer;
 
     public NarrationScriptWorker(
             NarrationRepository repository,
             NarrationScriptGenerator generator,
             NarrationProperties properties,
-            @Value("${vedioai.narration.worker-enabled:true}") boolean workerEnabled) {
+            @Value("${vedioai.narration.worker-enabled:true}") boolean workerEnabled,
+            WorkerRunner workerRunner,
+            JobLeaseRenewer leaseRenewer) {
 
         this.repository = repository;
         this.generator = generator;
         this.properties = properties;
         this.workerEnabled = workerEnabled;
+        this.workerRunner = workerRunner;
+        this.leaseRenewer = leaseRenewer;
     }
 
     @Scheduled(
             fixedDelayString = "${vedioai.narration.worker-interval-ms:3000}",
             initialDelayString = "3000")
     public void scheduledRun() {
-        if (workerEnabled) {
-            runOnce();
-        }
+        workerRunner.run("narration-script", workerEnabled, this::runOnce);
     }
 
     public boolean runOnce() {
@@ -55,8 +61,11 @@ public class NarrationScriptWorker {
         if (job == null) {
             return false;
         }
+        workerRunner.recordQueueWait("narration-script", job.queueWaitMs());
 
-        try {
+        try (JobLeaseRenewer.LeaseHandle ignored = leaseRenewer.register(
+                "narration-script:" + job.id(),
+                () -> repository.renewProjectLease(job.id(), job.fenceToken(), 900))) {
             AnalysisContext context = repository.latestAnalysis(
                             job.ownerId(), job.mediaId())
                     .orElseThrow(() -> new IllegalStateException(

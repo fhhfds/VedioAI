@@ -119,6 +119,8 @@ public class AnalysisRepository {
                 """
                 SELECT r.id, r.run_uid, r.owner_id, r.media_id, r.goal, r.model,
                        r.attempt_no, r.max_attempts, r.fence_token,
+                       TIMESTAMPDIFF(MICROSECOND, r.created_at, UTC_TIMESTAMP(3)) DIV 1000
+                           AS queue_wait_ms,
                        m.media_uid, m.display_name, m.duration_ms, m.width, m.height,
                        m.status AS media_status, fa.object_key
                 FROM analysis_run r
@@ -191,7 +193,21 @@ public class AnalysisRepository {
                 job.width(),
                 job.height(),
                 job.mediaStatus(),
-                job.objectKey()));
+                job.objectKey(),
+                job.queueWaitMs()));
+    }
+
+    public boolean renewLease(long id, long fenceToken, int extendSeconds) {
+        return jdbcTemplate.update(
+                """
+                UPDATE analysis_run
+                SET lease_until = DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? SECOND),
+                    updated_at = UTC_TIMESTAMP(3)
+                WHERE id = ? AND fence_token = ? AND status = 'RUNNING'
+                """,
+                extendSeconds,
+                id,
+                fenceToken) == 1;
     }
 
     @Transactional
@@ -322,7 +338,8 @@ public class AnalysisRepository {
                 nullableInt(rs, "width"),
                 nullableInt(rs, "height"),
                 rs.getString("media_status"),
-                rs.getString("object_key"));
+                rs.getString("object_key"),
+                rs.getLong("queue_wait_ms"));
     }
 
     private static Integer nullableInt(ResultSet rs, String column) throws SQLException {
@@ -396,6 +413,7 @@ public class AnalysisRepository {
             Integer width,
             Integer height,
             String mediaStatus,
-            String objectKey) {
+            String objectKey,
+            long queueWaitMs) {
     }
 }

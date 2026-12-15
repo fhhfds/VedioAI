@@ -6,6 +6,8 @@ import java.util.List;
 import java.util.UUID;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.vedioai.server.common.async.JobLeaseRenewer;
+import com.vedioai.server.common.async.WorkerRunner;
 import com.vedioai.server.highlight.domain.HighlightCandidate;
 import com.vedioai.server.highlight.domain.HighlightCandidateInput;
 import com.vedioai.server.highlight.generator.HighlightCandidateGenerator;
@@ -29,27 +31,31 @@ public class HighlightCandidateWorker {
     private final HighlightCandidateGenerator generator;
     private final ObjectMapper objectMapper;
     private final boolean workerEnabled;
+    private final WorkerRunner workerRunner;
+    private final JobLeaseRenewer leaseRenewer;
 
     public HighlightCandidateWorker(
             HighlightRepository repository,
             HighlightCandidateGenerator generator,
             ObjectMapper objectMapper,
             @Value("${vedioai.highlight.candidate-worker-enabled:true}")
-            boolean workerEnabled) {
+            boolean workerEnabled,
+            WorkerRunner workerRunner,
+            JobLeaseRenewer leaseRenewer) {
 
         this.repository = repository;
         this.generator = generator;
         this.objectMapper = objectMapper;
         this.workerEnabled = workerEnabled;
+        this.workerRunner = workerRunner;
+        this.leaseRenewer = leaseRenewer;
     }
 
     @Scheduled(
             fixedDelayString = "${vedioai.highlight.worker-interval-ms:3000}",
             initialDelayString = "3000")
     public void scheduledRun() {
-        if (workerEnabled) {
-            runOnce();
-        }
+        workerRunner.run("highlight-candidate", workerEnabled, this::runOnce);
     }
 
     public boolean runOnce() {
@@ -57,8 +63,11 @@ public class HighlightCandidateWorker {
         if (job == null) {
             return false;
         }
+        workerRunner.recordQueueWait("highlight-candidate", job.queueWaitMs());
 
-        try {
+        try (JobLeaseRenewer.LeaseHandle ignored = leaseRenewer.register(
+                "highlight-candidate:" + job.id(),
+                () -> repository.renewCandidateLease(job.id(), job.fenceToken(), 600))) {
             AnalysisContext context = repository.latestAnalysis(
                             job.ownerId(), job.mediaId())
                     .orElseThrow(() -> new IllegalStateException(

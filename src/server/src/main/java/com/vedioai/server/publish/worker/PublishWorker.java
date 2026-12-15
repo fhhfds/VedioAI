@@ -2,6 +2,8 @@ package com.vedioai.server.publish.worker;
 
 import java.util.List;
 
+import com.vedioai.server.common.async.JobLeaseRenewer;
+import com.vedioai.server.common.async.WorkerRunner;
 import com.vedioai.server.publish.config.PublishProperties;
 import com.vedioai.server.publish.domain.PublishAdapter;
 import com.vedioai.server.publish.domain.PublishPayload;
@@ -25,26 +27,30 @@ public class PublishWorker {
     private final PublishService service;
     private final PublishAdapter adapter;
     private final PublishProperties properties;
+    private final WorkerRunner workerRunner;
+    private final JobLeaseRenewer leaseRenewer;
 
     public PublishWorker(
             PublishRepository repository,
             PublishService service,
             PublishAdapter adapter,
-            PublishProperties properties) {
+            PublishProperties properties,
+            WorkerRunner workerRunner,
+            JobLeaseRenewer leaseRenewer) {
 
         this.repository = repository;
         this.service = service;
         this.adapter = adapter;
         this.properties = properties;
+        this.workerRunner = workerRunner;
+        this.leaseRenewer = leaseRenewer;
     }
 
     @Scheduled(
             fixedDelayString = "${vedioai.publish.worker-interval-ms:3000}",
             initialDelayString = "3000")
     public void scheduledRun() {
-        if (properties.isWorkerEnabled()) {
-            runOnce();
-        }
+        workerRunner.run("publish", properties.isWorkerEnabled(), this::runOnce);
     }
 
     public boolean runOnce() {
@@ -52,29 +58,34 @@ public class PublishWorker {
         if (job == null) {
             return false;
         }
+        workerRunner.recordQueueWait("publish", job.queueWaitMs());
 
-        List<ItemRow> pending = repository.pendingItems(job.id());
-        for (ItemRow item : pending) {
-            try {
-                PublishPayload payload = service.payload(item.payloadJson());
-                PublishResult result = adapter.publish(payload);
-                switch (result.status()) {
-                    case "SENT" -> repository.markItemSent(
-                            job.id(), item.rowKey(), result.remoteId(), result.receipt());
-                    case "UNKNOWN" -> repository.markItemUnknown(
-                            job.id(), item.rowKey(), result.error());
-                    default -> repository.markItemFailed(
-                            job.id(), item.rowKey(), result.error());
+        try (JobLeaseRenewer.LeaseHandle ignored = leaseRenewer.register(
+                "publish:" + job.id(),
+                () -> repository.renewBatchLease(job.id(), job.fenceToken(), 900))) {
+            List<ItemRow> pending = repository.pendingItems(job.id());
+            for (ItemRow item : pending) {
+                try {
+                    PublishPayload payload = service.payload(item.payloadJson());
+                    PublishResult result = adapter.publish(payload);
+                    switch (result.status()) {
+                        case "SENT" -> repository.markItemSent(
+                                job.id(), item.rowKey(), result.remoteId(), result.receipt());
+                        case "UNKNOWN" -> repository.markItemUnknown(
+                                job.id(), item.rowKey(), result.error());
+                        default -> repository.markItemFailed(
+                                job.id(), item.rowKey(), result.error());
+                    }
+                } catch (Exception exception) {
+                    repository.markItemFailed(job.id(), item.rowKey(), "发布执行失败");
                 }
-            } catch (Exception exception) {
-                repository.markItemFailed(job.id(), item.rowKey(), "发布执行失败");
             }
-        }
 
-        List<ItemRow> all = repository.items(job.id());
-        String status = PublishService.batchStatus(all);
-        repository.finishBatch(job.id(), status, null);
-        log.info("publish_batch_finished batchId={} status={}", job.batchUid(), status);
-        return true;
+            List<ItemRow> all = repository.items(job.id());
+            String status = PublishService.batchStatus(all);
+            repository.finishBatch(job.id(), status, null);
+            log.info("publish_batch_finished batchId={} status={}", job.batchUid(), status);
+            return true;
+        }
     }
 }

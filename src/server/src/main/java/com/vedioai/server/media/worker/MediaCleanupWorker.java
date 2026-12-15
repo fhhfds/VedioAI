@@ -1,5 +1,6 @@
 package com.vedioai.server.media.worker;
 
+import com.vedioai.server.common.async.WorkerRunner;
 import com.vedioai.server.media.config.MediaProperties;
 import com.vedioai.server.media.repository.MediaCleanupRepository;
 import com.vedioai.server.media.repository.MediaCleanupRepository.CleanupJob;
@@ -18,24 +19,25 @@ public class MediaCleanupWorker {
     private final MediaCleanupRepository cleanupRepository;
     private final FileStore fileStore;
     private final MediaProperties properties;
+    private final WorkerRunner workerRunner;
 
     public MediaCleanupWorker(
             MediaCleanupRepository cleanupRepository,
             FileStore fileStore,
-            MediaProperties properties) {
+            MediaProperties properties,
+            WorkerRunner workerRunner) {
 
         this.cleanupRepository = cleanupRepository;
         this.fileStore = fileStore;
         this.properties = properties;
+        this.workerRunner = workerRunner;
     }
 
     @Scheduled(
             fixedDelayString = "${vedioai.media.cleanup-interval-ms:5000}",
             initialDelayString = "5000")
     public void scheduledRun() {
-        if (properties.isCleanupEnabled()) {
-            runOnce();
-        }
+        workerRunner.run("media-cleanup", properties.isCleanupEnabled(), this::runOnce);
     }
 
     public boolean runOnce() {

@@ -171,6 +171,8 @@ public class PublishRepository {
                 """
                 SELECT b.id, b.batch_uid, b.owner_id, b.status, b.item_count,
                        b.attempt_no, b.max_attempts, b.fence_token,
+                       TIMESTAMPDIFF(MICROSECOND, b.created_at, UTC_TIMESTAMP(3)) DIV 1000
+                           AS queue_wait_ms,
                        t.target_uid, t.name AS target_name, t.target_type
                 FROM publish_batch b
                 JOIN publish_target t ON t.id = b.target_id
@@ -191,7 +193,8 @@ public class PublishRepository {
                         rs.getLong("fence_token"),
                         rs.getString("target_uid"),
                         rs.getString("target_name"),
-                        rs.getString("target_type")));
+                        rs.getString("target_type"),
+                        rs.getLong("queue_wait_ms")));
         if (rows.isEmpty()) {
             return Optional.empty();
         }
@@ -235,7 +238,21 @@ public class PublishRepository {
                 nextFence,
                 job.targetUid(),
                 job.targetName(),
-                job.targetType()));
+                job.targetType(),
+                job.queueWaitMs()));
+    }
+
+    public boolean renewBatchLease(long id, long fenceToken, int extendSeconds) {
+        return jdbcTemplate.update(
+                """
+                UPDATE publish_batch
+                SET lease_until = DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? SECOND),
+                    updated_at = UTC_TIMESTAMP(3)
+                WHERE id = ? AND fence_token = ? AND status = 'RUNNING'
+                """,
+                extendSeconds,
+                id,
+                fenceToken) == 1;
     }
 
     public List<ItemRow> pendingItems(long batchId) {
@@ -443,6 +460,7 @@ public class PublishRepository {
             long fenceToken,
             String targetUid,
             String targetName,
-            String targetType) {
+            String targetType,
+            long queueWaitMs) {
     }
 }

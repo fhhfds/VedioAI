@@ -1,6 +1,7 @@
 package com.vedioai.server.auth.mail;
 
 import com.vedioai.server.auth.config.VedioaiAuthProperties;
+import com.vedioai.server.common.async.WorkerRunner;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
@@ -27,33 +28,37 @@ public class MailOutboxDispatcher {
     private final MailPayloadCipher mailPayloadCipher;
     private final EmailPort emailPort;
     private final VedioaiAuthProperties properties;
+    private final WorkerRunner workerRunner;
 
     public MailOutboxDispatcher(
             JdbcTemplate jdbcTemplate,
             PlatformTransactionManager transactionManager,
             MailPayloadCipher mailPayloadCipher,
             EmailPort emailPort,
-            VedioaiAuthProperties properties) {
+            VedioaiAuthProperties properties,
+            WorkerRunner workerRunner) {
 
         this.jdbcTemplate = jdbcTemplate;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.mailPayloadCipher = mailPayloadCipher;
         this.emailPort = emailPort;
         this.properties = properties;
+        this.workerRunner = workerRunner;
     }
 
     @Scheduled(
             fixedDelayString = "${vedioai.auth.mail.dispatch-interval-ms:2000}",
             initialDelayString = "1000")
     public void scheduledDispatch() {
-        if (!properties.getMail().isDispatcherEnabled()) {
-            return;
-        }
-        try {
-            dispatchOnce();
-        } catch (RuntimeException exception) {
-            log.warn("mail_dispatch_cycle_failed type={}", exception.getClass().getSimpleName());
-        }
+        workerRunner.run("mail-dispatch", properties.getMail().isDispatcherEnabled(), () -> {
+            try {
+                return dispatchOnce();
+            } catch (RuntimeException exception) {
+                log.warn("mail_dispatch_cycle_failed type={}",
+                        exception.getClass().getSimpleName());
+                return false;
+            }
+        });
     }
 
     public boolean dispatchOnce() {

@@ -3,6 +3,7 @@ package com.vedioai.server.artifact.worker;
 import com.vedioai.server.artifact.config.ArtifactProperties;
 import com.vedioai.server.artifact.repository.ArtifactRepository;
 import com.vedioai.server.artifact.repository.ArtifactRepository.CleanupJob;
+import com.vedioai.server.common.async.WorkerRunner;
 import com.vedioai.server.media.storage.FileStore;
 
 import org.slf4j.Logger;
@@ -18,24 +19,25 @@ public class ArtifactCleanupWorker {
     private final ArtifactRepository repository;
     private final FileStore fileStore;
     private final ArtifactProperties properties;
+    private final WorkerRunner workerRunner;
 
     public ArtifactCleanupWorker(
             ArtifactRepository repository,
             FileStore fileStore,
-            ArtifactProperties properties) {
+            ArtifactProperties properties,
+            WorkerRunner workerRunner) {
 
         this.repository = repository;
         this.fileStore = fileStore;
         this.properties = properties;
+        this.workerRunner = workerRunner;
     }
 
     @Scheduled(
             fixedDelayString = "${vedioai.artifact.cleanup-interval-ms:60000}",
             initialDelayString = "10000")
     public void scheduledRun() {
-        if (properties.isCleanupEnabled()) {
-            runOnce();
-        }
+        workerRunner.run("artifact-cleanup", properties.isCleanupEnabled(), this::runOnce);
     }
 
     public boolean runOnce() {

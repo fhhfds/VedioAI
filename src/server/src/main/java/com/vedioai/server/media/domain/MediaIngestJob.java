@@ -13,5 +13,6 @@ public record MediaIngestJob(
         long inputMediaVersion,
         int attemptNo,
         int maxAttempts,
-        long fenceToken) {
+        long fenceToken,
+        long queueWaitMs) {
 }

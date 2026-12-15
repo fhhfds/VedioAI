@@ -234,6 +234,8 @@ public class HighlightRepository {
                 """
                 SELECT j.id, j.job_uid, j.owner_id, j.media_id, j.requested_count,
                        j.attempt_no, j.max_attempts, j.fence_token,
+                       TIMESTAMPDIFF(MICROSECOND, j.created_at, UTC_TIMESTAMP(3)) DIV 1000
+                           AS queue_wait_ms,
                        m.media_uid, m.display_name, m.duration_ms
                 FROM highlight_candidate_job j
                 JOIN media m ON m.id = j.media_id
@@ -254,7 +256,8 @@ public class HighlightRepository {
                         rs.getLong("fence_token"),
                         rs.getString("media_uid"),
                         rs.getString("display_name"),
-                        rs.getLong("duration_ms")));
+                        rs.getLong("duration_ms"),
+                        rs.getLong("queue_wait_ms")));
         if (rows.isEmpty()) {
             return Optional.empty();
         }
@@ -301,7 +304,21 @@ public class HighlightRepository {
                 nextFence,
                 job.mediaUid(),
                 job.displayName(),
-                job.durationMs()));
+                job.durationMs(),
+                job.queueWaitMs()));
+    }
+
+    public boolean renewCandidateLease(long id, long fenceToken, int extendSeconds) {
+        return jdbcTemplate.update(
+                """
+                UPDATE highlight_candidate_job
+                SET lease_until = DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? SECOND),
+                    updated_at = UTC_TIMESTAMP(3)
+                WHERE id = ? AND fence_token = ? AND status = 'RUNNING'
+                """,
+                extendSeconds,
+                id,
+                fenceToken) == 1;
     }
 
     public Optional<AnalysisContext> latestAnalysis(String ownerId, long mediaId) {
@@ -500,6 +517,8 @@ public class HighlightRepository {
                 SELECT e.id, e.export_uid, e.owner_id, e.media_id, e.set_id,
                        e.set_revision, e.item_count, e.snapshot_json,
                        e.attempt_no, e.max_attempts, e.fence_token,
+                       TIMESTAMPDIFF(MICROSECOND, e.created_at, UTC_TIMESTAMP(3)) DIV 1000
+                           AS queue_wait_ms,
                        m.media_uid, m.display_name, m.duration_ms,
                        m.status AS media_status, fa.object_key
                 FROM highlight_export e
@@ -528,7 +547,8 @@ public class HighlightRepository {
                         rs.getString("display_name"),
                         rs.getLong("duration_ms"),
                         rs.getString("media_status"),
-                        rs.getString("object_key")));
+                        rs.getString("object_key"),
+                        rs.getLong("queue_wait_ms")));
         if (rows.isEmpty()) {
             return Optional.empty();
         }
@@ -584,7 +604,21 @@ public class HighlightRepository {
                 job.displayName(),
                 job.durationMs(),
                 job.mediaStatus(),
-                job.objectKey()));
+                job.objectKey(),
+                job.queueWaitMs()));
+    }
+
+    public boolean renewExportLease(long id, long fenceToken, int extendSeconds) {
+        return jdbcTemplate.update(
+                """
+                UPDATE highlight_export
+                SET lease_until = DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? SECOND),
+                    updated_at = UTC_TIMESTAMP(3)
+                WHERE id = ? AND fence_token = ? AND status = 'RUNNING'
+                """,
+                extendSeconds,
+                id,
+                fenceToken) == 1;
     }
 
     public void updateStage(ExportJob job, String stage) {
@@ -712,7 +746,8 @@ public class HighlightRepository {
             long fenceToken,
             String mediaUid,
             String displayName,
-            long durationMs) {
+            long durationMs,
+            long queueWaitMs) {
     }
 
     public record AnalysisContext(String transcript, String summary) {
@@ -734,6 +769,7 @@ public class HighlightRepository {
             String displayName,
             long durationMs,
             String mediaStatus,
-            String objectKey) {
+            String objectKey,
+            long queueWaitMs) {
     }
 }

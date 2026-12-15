@@ -120,7 +120,9 @@ public class MediaIngestRepository {
                 SELECT j.id, j.job_uid, j.media_id, m.media_uid, j.owner_id,
                        j.input_media_version, j.attempt_no, j.max_attempts,
                        j.fence_token, s.id AS session_id, s.upload_uid,
-                       s.expected_size_bytes, s.total_parts
+                       s.expected_size_bytes, s.total_parts,
+                       TIMESTAMPDIFF(MICROSECOND, j.created_at, UTC_TIMESTAMP(3)) DIV 1000
+                           AS queue_wait_ms
                 FROM job j
                 JOIN media m ON m.id = j.media_id
                 JOIN upload_session s ON s.id = m.source_upload_session_id
@@ -177,7 +179,22 @@ public class MediaIngestRepository {
                 job.inputMediaVersion(),
                 nextAttempt,
                 job.maxAttempts(),
-                nextFence));
+                nextFence,
+                job.queueWaitMs()));
+    }
+
+    public boolean renewLease(long id, long fenceToken, int extendSeconds) {
+        return jdbcTemplate.update(
+                """
+                UPDATE job
+                SET lease_until = DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? SECOND),
+                    heartbeat_at = UTC_TIMESTAMP(3),
+                    updated_at = UTC_TIMESTAMP(3)
+                WHERE id = ? AND fence_token = ? AND status = 'RUNNING'
+                """,
+                extendSeconds,
+                id,
+                fenceToken) == 1;
     }
 
     public long insertOriginalAsset(
@@ -451,7 +468,8 @@ public class MediaIngestRepository {
                 rs.getLong("input_media_version"),
                 rs.getInt("attempt_no"),
                 rs.getInt("max_attempts"),
-                rs.getLong("fence_token"));
+                rs.getLong("fence_token"),
+                rs.getLong("queue_wait_ms"));
     }
 
     private static String instant(Timestamp timestamp) {

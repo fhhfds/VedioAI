@@ -68,7 +68,9 @@ public class ActiveSessionFilter extends OncePerRequestFilter {
         }
 
         try {
-            sessionGuardService.requireActive(actor.userId(), actor.sessionUid(), session.getId());
+            SessionGuardRecord guard = sessionGuardService.requireActive(
+                    actor.userId(), actor.sessionUid(), session.getId());
+            request.setAttribute(SessionGuardService.GUARD_ATTRIBUTE, guard);
         } catch (RuntimeException exception) {
             SecurityContextHolder.clearContext();
             reject(request, response, session);
