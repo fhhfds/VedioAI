@@ -34,7 +34,8 @@ class MediaTranscriptServiceTest {
         MediaTranscript existing = new MediaTranscript(
                 42L, "usr_1", "asr-v3", "zh", "READY", "缓存字幕",
                 List.of(new TranscriptSegment(0, 0, 5000, "缓存字幕")), 5000L);
-        when(repo.findReady(42L)).thenReturn(Optional.of(existing));
+        when(asrPort.modelName()).thenReturn("asr-v3");
+        when(repo.findReady("usr_1", 42L)).thenReturn(Optional.of(existing));
 
         MediaTranscriptService service = new MediaTranscriptService(repo, asrPort, registry);
         Optional<MediaTranscript> result = service.getOrTranscribe("usr_1", 42L, "uploads/obj", 5000L);
@@ -51,7 +52,7 @@ class MediaTranscriptServiceTest {
         AsrTranscriptionPort asrPort = mock(AsrTranscriptionPort.class);
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
 
-        when(repo.findReady(99L)).thenReturn(Optional.empty());
+        when(repo.findReady("usr_1", 99L)).thenReturn(Optional.empty());
         when(asrPort.isEnabled()).thenReturn(true);
         when(asrPort.modelName()).thenReturn("asr-v3");
         when(repo.tryClaimRunning(99L, "usr_1", "asr-v3", 10_000L)).thenReturn(true);
@@ -79,7 +80,7 @@ class MediaTranscriptServiceTest {
         AsrTranscriptionPort asrPort = mock(AsrTranscriptionPort.class);
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
 
-        when(repo.findReady(7L)).thenReturn(Optional.empty());
+        when(repo.findReady("usr_1", 7L)).thenReturn(Optional.empty());
         when(asrPort.isEnabled()).thenReturn(false);
 
         MediaTranscriptService service = new MediaTranscriptService(repo, asrPort, registry);

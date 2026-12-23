@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -11,7 +12,6 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 
@@ -24,11 +24,9 @@ class ProcessRunnerTest {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         ProcessRunner runner = new ProcessRunner(2, 1024, registry);
 
-        // Emit ~120 KB to stderr, well above OS pipe buffer (64 KB) and our 1 KB tail buffer.
         ProcessRunner.ProcessResult result = runner.runMedia(
                 "tail-test",
-                List.of("bash", "-c",
-                        "python3 -c 'import sys; sys.stderr.write(\"A\"*120000 + \"TAIL_MARKER_END\")'"),
+                helper("stderr", "120000", "TAIL_MARKER_END"),
                 Duration.ofSeconds(10));
 
         assertTrue(result.succeeded());
@@ -50,7 +48,7 @@ class ProcessRunnerTest {
         long started = System.nanoTime();
         ProcessRunner.ProcessResult result = runner.runMedia(
                 "timeout-test",
-                List.of("sleep", "30"),
+                helper("sleep", "30000"),
                 Duration.ofMillis(200));
         long elapsedMs = Duration.ofNanos(System.nanoTime() - started).toMillis();
 
@@ -69,16 +67,13 @@ class ProcessRunnerTest {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         ProcessRunner runner = new ProcessRunner(2, 1024, registry);
 
-        AtomicInteger active = new AtomicInteger();
-        AtomicInteger peak = new AtomicInteger();
-
         ExecutorService pool = Executors.newFixedThreadPool(4);
         try {
             List<Callable<ProcessRunner.ProcessResult>> tasks = new ArrayList<>();
             for (int i = 0; i < 4; i++) {
                 tasks.add(() -> runner.runMedia(
                         "limit-test",
-                        List.of("bash", "-c", "sleep 0.15"),
+                        helper("sleep", "150"),
                         Duration.ofSeconds(5)));
             }
             long started = System.nanoTime();
@@ -87,14 +82,12 @@ class ProcessRunnerTest {
                 assertTrue(future.get().succeeded());
             }
             long elapsedMs = Duration.ofNanos(System.nanoTime() - started).toMillis();
-            // 4 x 150ms with maxConcurrency=2 requires at least 2 waves (~300ms).
             assertTrue(elapsedMs >= 240, "expected >= 240ms for 2 waves, actual=" + elapsedMs);
             assertEquals(4L, registry.get("vedioai.process.duration")
                     .tag("operation", "limit-test")
                     .tag("outcome", "ok")
                     .timer()
                     .count());
-            assertEquals(0, active.get() + peak.get());
         } finally {
             pool.shutdownNow();
         }
@@ -106,5 +99,28 @@ class ProcessRunnerTest {
         String sanitized = ProcessRunner.sanitize(raw);
         assertFalse(sanitized.contains("secret123"));
         assertTrue(sanitized.contains("http://127.0.0.1:9000/bucket/obj?<redacted>"));
+    }
+
+    private static List<String> helper(String mode, String value) {
+        return helper(mode, value, null);
+    }
+
+    private static List<String> helper(String mode, String value, String marker) {
+        Path java = Path.of(
+                System.getProperty("java.home"),
+                "bin",
+                System.getProperty("os.name", "").toLowerCase().contains("win")
+                        ? "java.exe" : "java");
+        Path testClasses = Path.of("target", "test-classes").toAbsolutePath();
+        List<String> command = new ArrayList<>(List.of(
+                java.toString(),
+                "-cp", testClasses.toString(),
+                ProcessRunnerTestHelper.class.getName(),
+                mode,
+                value));
+        if (marker != null) {
+            command.add(marker);
+        }
+        return command;
     }
 }

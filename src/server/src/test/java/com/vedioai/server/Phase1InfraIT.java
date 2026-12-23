@@ -46,6 +46,7 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
         properties = {
                 "vedioai.auth.mail.delivery-mode=local-catcher",
                 "vedioai.auth.mail.dispatcher-enabled=false",
+                "vedioai.analysis.asr-model=test-asr",
                 "vedioai.media.storage-type=local",
                 "vedioai.media.worker-enabled=false",
                 "vedioai.media.cleanup-enabled=false",

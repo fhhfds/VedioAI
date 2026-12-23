@@ -207,9 +207,9 @@ public class NarrationRenderWorker {
             CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).join();
         } catch (CompletionException exception) {
             cancelled.set(true);
-            for (CompletableFuture<Void> future : futures) {
-                future.cancel(true);
-            }
+            CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new))
+                    .exceptionally(ignored -> null)
+                    .join();
             Throwable cause = exception.getCause();
             if (cause instanceof RuntimeException runtime) {
                 throw runtime;

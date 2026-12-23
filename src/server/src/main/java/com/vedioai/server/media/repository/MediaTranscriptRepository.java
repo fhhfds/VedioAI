@@ -21,21 +21,6 @@ public class MediaTranscriptRepository {
         this.jdbcTemplate = jdbcTemplate;
     }
 
-    public Optional<MediaTranscript> findReady(long mediaId) {
-        List<TranscriptHeader> headers = jdbcTemplate.query(
-                """
-                SELECT media_id, owner_id, asr_model, language, status, full_text, duration_ms
-                FROM media_transcript
-                WHERE media_id = ? AND status = 'READY'
-                """,
-                (rs, rowNum) -> header(rs),
-                mediaId);
-        if (headers.isEmpty()) {
-            return Optional.empty();
-        }
-        return Optional.of(attachSegments(headers.get(0)));
-    }
-
     public Optional<MediaTranscript> findReady(String ownerId, long mediaId) {
         List<TranscriptHeader> headers = jdbcTemplate.query(
                 """
@@ -110,14 +95,17 @@ public class MediaTranscriptRepository {
                     duration_ms = COALESCE(?, duration_ms),
                     failure_message = NULL,
                     updated_at = UTC_TIMESTAMP(3)
-                WHERE media_id = ?
+                WHERE media_id = ? AND owner_id = ?
                   AND (status IN ('PENDING', 'FAILED')
                        OR (status = 'RUNNING'
-                           AND updated_at < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 15 MINUTE)))
+                           AND updated_at < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 15 MINUTE))
+                       OR (status = 'READY' AND asr_model <> ?))
                 """,
                 asrModel,
                 durationMs,
-                mediaId);
+                mediaId,
+                ownerId,
+                asrModel);
         return reclaimed == 1;
     }
 
