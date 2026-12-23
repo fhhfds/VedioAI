@@ -17,6 +17,12 @@ public class NarrationProperties {
 
     private boolean ttsEnabled = true;
 
+    private boolean ttsCacheEnabled = true;
+
+    @Min(1)
+    @Max(16)
+    private int ttsParallelism = 4;
+
     @NotBlank
     private String ttsUrl = "https://api.siliconflow.cn/v1/audio/speech";
 
@@ -41,6 +47,22 @@ public class NarrationProperties {
 
     public void setTtsEnabled(boolean ttsEnabled) {
         this.ttsEnabled = ttsEnabled;
+    }
+
+    public boolean isTtsCacheEnabled() {
+        return ttsCacheEnabled;
+    }
+
+    public void setTtsCacheEnabled(boolean ttsCacheEnabled) {
+        this.ttsCacheEnabled = ttsCacheEnabled;
+    }
+
+    public int getTtsParallelism() {
+        return ttsParallelism;
+    }
+
+    public void setTtsParallelism(int ttsParallelism) {
+        this.ttsParallelism = ttsParallelism;
     }
 
     public String getTtsUrl() {

@@ -3,10 +3,14 @@ package com.vedioai.server.narration.worker;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.Executor;
 
+import com.vedioai.server.common.async.ExecutorConfig;
 import com.vedioai.server.common.async.JobLeaseRenewer;
 import com.vedioai.server.common.async.WorkerRunner;
+import com.vedioai.server.media.service.MediaTranscriptService;
 import com.vedioai.server.narration.config.NarrationProperties;
 import com.vedioai.server.narration.domain.NarrationScriptInput;
 import com.vedioai.server.narration.domain.NarrationSegment;
@@ -17,6 +21,7 @@ import com.vedioai.server.narration.repository.NarrationRepository.ProjectJob;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -29,31 +34,39 @@ public class NarrationScriptWorker {
     private final NarrationRepository repository;
     private final NarrationScriptGenerator generator;
     private final NarrationProperties properties;
+    private final MediaTranscriptService transcriptService;
     private final boolean workerEnabled;
     private final WorkerRunner workerRunner;
     private final JobLeaseRenewer leaseRenewer;
+    private final Executor aiIoExecutor;
 
     public NarrationScriptWorker(
             NarrationRepository repository,
             NarrationScriptGenerator generator,
             NarrationProperties properties,
+            MediaTranscriptService transcriptService,
             @Value("${vedioai.narration.worker-enabled:true}") boolean workerEnabled,
             WorkerRunner workerRunner,
-            JobLeaseRenewer leaseRenewer) {
+            JobLeaseRenewer leaseRenewer,
+            @Qualifier(ExecutorConfig.AI_IO_EXECUTOR) Executor aiIoExecutor) {
 
         this.repository = repository;
         this.generator = generator;
         this.properties = properties;
+        this.transcriptService = transcriptService;
         this.workerEnabled = workerEnabled;
         this.workerRunner = workerRunner;
         this.leaseRenewer = leaseRenewer;
+        this.aiIoExecutor = aiIoExecutor;
     }
 
     @Scheduled(
+            scheduler = ExecutorConfig.JOB_DISPATCH_SCHEDULER,
             fixedDelayString = "${vedioai.narration.worker-interval-ms:3000}",
             initialDelayString = "3000")
     public void scheduledRun() {
-        workerRunner.run("narration-script", workerEnabled, this::runOnce);
+        workerRunner.dispatch(
+                "narration-script", workerEnabled, aiIoExecutor, this::runOnce);
     }
 
     public boolean runOnce() {
@@ -66,10 +79,7 @@ public class NarrationScriptWorker {
         try (JobLeaseRenewer.LeaseHandle ignored = leaseRenewer.register(
                 "narration-script:" + job.id(),
                 () -> repository.renewProjectLease(job.id(), job.fenceToken(), 900))) {
-            AnalysisContext context = repository.latestAnalysis(
-                            job.ownerId(), job.mediaId())
-                    .orElseThrow(() -> new IllegalStateException(
-                            "没有可用的字幕，请先完成视频分析"));
+            AnalysisContext context = resolveContext(job.ownerId(), job.mediaId());
             List<NarrationSegment> generated = generator.generate(new NarrationScriptInput(
                     job.displayName(),
                     job.durationMs(),
@@ -90,6 +100,17 @@ public class NarrationScriptWorker {
                     job.projectUid(), exception.getClass().getSimpleName());
             return true;
         }
+    }
+
+    private AnalysisContext resolveContext(String ownerId, long mediaId) {
+        Optional<String> transcript = transcriptService.findReadyText(ownerId, mediaId);
+        Optional<AnalysisContext> latestAnalysis = repository.latestAnalysis(ownerId, mediaId);
+        if (transcript.isPresent()) {
+            String summary = latestAnalysis.map(AnalysisContext::summary).orElse(null);
+            return new AnalysisContext(transcript.get(), summary);
+        }
+        return latestAnalysis.orElseThrow(() -> new IllegalStateException(
+                "没有可用的字幕，请先完成视频分析"));
     }
 
     private List<NarrationSegment> normalize(List<NarrationSegment> generated, long durationMs) {

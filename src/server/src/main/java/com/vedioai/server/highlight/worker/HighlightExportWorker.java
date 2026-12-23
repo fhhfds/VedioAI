@@ -5,6 +5,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -12,7 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
@@ -21,8 +22,10 @@ import java.util.zip.ZipOutputStream;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.vedioai.server.artifact.service.ArtifactService;
+import com.vedioai.server.common.async.ExecutorConfig;
 import com.vedioai.server.common.async.JobLeaseRenewer;
 import com.vedioai.server.common.async.WorkerRunner;
+import com.vedioai.server.common.media.ProcessRunner;
 import com.vedioai.server.highlight.domain.HighlightItem;
 import com.vedioai.server.highlight.repository.HighlightRepository;
 import com.vedioai.server.highlight.repository.HighlightRepository.ExportJob;
@@ -30,6 +33,7 @@ import com.vedioai.server.media.storage.FileStore;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -44,33 +48,41 @@ public class HighlightExportWorker {
     private final FileStore fileStore;
     private final ArtifactService artifactService;
     private final ObjectMapper objectMapper;
+    private final ProcessRunner processRunner;
     private final boolean workerEnabled;
     private final WorkerRunner workerRunner;
     private final JobLeaseRenewer leaseRenewer;
+    private final Executor ffmpegExecutor;
 
     public HighlightExportWorker(
             HighlightRepository repository,
             FileStore fileStore,
             ArtifactService artifactService,
             ObjectMapper objectMapper,
+            ProcessRunner processRunner,
             @Value("${vedioai.highlight.worker-enabled:true}") boolean workerEnabled,
             WorkerRunner workerRunner,
-            JobLeaseRenewer leaseRenewer) {
+            JobLeaseRenewer leaseRenewer,
+            @Qualifier(ExecutorConfig.FFMPEG_EXECUTOR) Executor ffmpegExecutor) {
 
         this.repository = repository;
         this.fileStore = fileStore;
         this.artifactService = artifactService;
         this.objectMapper = objectMapper;
+        this.processRunner = processRunner;
         this.workerEnabled = workerEnabled;
         this.workerRunner = workerRunner;
         this.leaseRenewer = leaseRenewer;
+        this.ffmpegExecutor = ffmpegExecutor;
     }
 
     @Scheduled(
+            scheduler = ExecutorConfig.JOB_DISPATCH_SCHEDULER,
             fixedDelayString = "${vedioai.highlight.worker-interval-ms:3000}",
             initialDelayString = "3000")
     public void scheduledRun() {
-        workerRunner.run("highlight-export", workerEnabled, this::runOnce);
+        workerRunner.dispatch(
+                "highlight-export", workerEnabled, ffmpegExecutor, this::runOnce);
     }
 
     public boolean runOnce() {
@@ -175,22 +187,21 @@ public class HighlightExportWorker {
         String start = String.format(Locale.ROOT, "%.3f", item.startMs() / 1000.0);
         String duration = String.format(
                 Locale.ROOT, "%.3f", (item.endMs() - item.startMs()) / 1000.0);
-        Process process = new ProcessBuilder(
-                "ffmpeg", "-y",
-                "-ss", start,
-                "-i", source,
-                "-t", duration,
-                "-c:v", "libx264",
-                "-preset", "veryfast",
-                "-crf", "23",
-                "-c:a", "aac",
-                "-movflags", "+faststart",
-                output.toString())
-                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                .redirectError(ProcessBuilder.Redirect.DISCARD)
-                .start();
-        if (!process.waitFor(10, TimeUnit.MINUTES) || process.exitValue() != 0) {
-            process.destroyForcibly();
+        ProcessRunner.ProcessResult result = processRunner.runMedia(
+                "ffmpeg-highlight-clip",
+                List.of(
+                        "ffmpeg", "-y",
+                        "-ss", start,
+                        "-i", source,
+                        "-t", duration,
+                        "-c:v", "libx264",
+                        "-preset", "veryfast",
+                        "-crf", "23",
+                        "-c:a", "aac",
+                        "-movflags", "+faststart",
+                        output.toString()),
+                Duration.ofMinutes(10));
+        if (!result.succeeded()) {
             throw new IllegalStateException("ffmpeg failed to render highlight clip");
         }
     }

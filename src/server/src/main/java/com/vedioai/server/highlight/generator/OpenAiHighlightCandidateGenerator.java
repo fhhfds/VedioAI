@@ -1,10 +1,8 @@
 package com.vedioai.server.highlight.generator;
 
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -12,6 +10,7 @@ import java.util.Map;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.vedioai.server.analysis.config.AnalysisProperties;
+import com.vedioai.server.common.http.ExternalHttpClient;
 import com.vedioai.server.highlight.domain.HighlightCandidate;
 import com.vedioai.server.highlight.domain.HighlightCandidateInput;
 
@@ -25,17 +24,16 @@ public class OpenAiHighlightCandidateGenerator implements HighlightCandidateGene
 
     private final AnalysisProperties analysisProperties;
     private final ObjectMapper objectMapper;
-    private final HttpClient client;
+    private final ExternalHttpClient httpClient;
 
     public OpenAiHighlightCandidateGenerator(
             AnalysisProperties analysisProperties,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            ExternalHttpClient httpClient) {
 
         this.analysisProperties = analysisProperties;
         this.objectMapper = objectMapper;
-        this.client = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(10))
-                .build();
+        this.httpClient = httpClient;
     }
 
     @Override
@@ -118,7 +116,8 @@ public class OpenAiHighlightCandidateGenerator implements HighlightCandidateGene
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build();
-        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = httpClient.send(
+                "llm-highlight", request, HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             throw new IllegalStateException("AI 服务返回 HTTP " + response.statusCode());
         }

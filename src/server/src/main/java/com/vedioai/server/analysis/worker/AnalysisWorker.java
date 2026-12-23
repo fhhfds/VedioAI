@@ -1,5 +1,7 @@
 package com.vedioai.server.analysis.worker;
 
+import java.util.concurrent.Executor;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.vedioai.server.analysis.config.AnalysisProperties;
 import com.vedioai.server.analysis.domain.AnalysisInput;
@@ -8,12 +10,15 @@ import com.vedioai.server.analysis.domain.AnalysisReport;
 import com.vedioai.server.analysis.provider.AnalysisProviderException;
 import com.vedioai.server.analysis.repository.AnalysisRepository;
 import com.vedioai.server.analysis.repository.AnalysisRepository.AnalysisJob;
-import com.vedioai.server.analysis.service.AudioTranscriptionService;
+import com.vedioai.server.common.async.ExecutorConfig;
 import com.vedioai.server.common.async.JobLeaseRenewer;
 import com.vedioai.server.common.async.WorkerRunner;
+import com.vedioai.server.media.domain.MediaTranscript;
+import com.vedioai.server.media.service.MediaTranscriptService;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -26,33 +31,38 @@ public class AnalysisWorker {
     private final AnalysisProvider provider;
     private final AnalysisProperties properties;
     private final ObjectMapper objectMapper;
-    private final AudioTranscriptionService transcriptionService;
+    private final MediaTranscriptService transcriptService;
     private final WorkerRunner workerRunner;
     private final JobLeaseRenewer leaseRenewer;
+    private final Executor aiIoExecutor;
 
     public AnalysisWorker(
             AnalysisRepository repository,
             AnalysisProvider provider,
             AnalysisProperties properties,
             ObjectMapper objectMapper,
-            AudioTranscriptionService transcriptionService,
+            MediaTranscriptService transcriptService,
             WorkerRunner workerRunner,
-            JobLeaseRenewer leaseRenewer) {
+            JobLeaseRenewer leaseRenewer,
+            @Qualifier(ExecutorConfig.AI_IO_EXECUTOR) Executor aiIoExecutor) {
 
         this.repository = repository;
         this.provider = provider;
         this.properties = properties;
         this.objectMapper = objectMapper;
-        this.transcriptionService = transcriptionService;
+        this.transcriptService = transcriptService;
         this.workerRunner = workerRunner;
         this.leaseRenewer = leaseRenewer;
+        this.aiIoExecutor = aiIoExecutor;
     }
 
     @Scheduled(
+            scheduler = ExecutorConfig.JOB_DISPATCH_SCHEDULER,
             fixedDelayString = "${vedioai.analysis.worker-interval-ms:3000}",
             initialDelayString = "3000")
     public void scheduledRun() {
-        workerRunner.run("analysis", properties.isWorkerEnabled(), this::runOnce);
+        workerRunner.dispatch(
+                "analysis", properties.isWorkerEnabled(), aiIoExecutor, this::runOnce);
     }
 
     public boolean runOnce() {
@@ -71,7 +81,13 @@ public class AnalysisWorker {
             }
 
             try {
-                String transcript = transcriptionService.transcribe(job.objectKey());
+                String transcript = transcriptService.getOrTranscribe(
+                                job.ownerId(),
+                                job.mediaId(),
+                                job.objectKey(),
+                                job.durationMs())
+                        .map(MediaTranscript::fullText)
+                        .orElse(null);
                 log.info("analysis_transcript runId={} chars={}",
                         job.runUid(), transcript == null ? 0 : transcript.length());
                 repository.updateStage(job, "ANALYZING");

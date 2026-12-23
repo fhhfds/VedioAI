@@ -3,17 +3,25 @@ package com.vedioai.server.narration.worker;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.vedioai.server.artifact.service.ArtifactService;
+import com.vedioai.server.common.async.ExecutorConfig;
 import com.vedioai.server.common.async.JobLeaseRenewer;
 import com.vedioai.server.common.async.WorkerRunner;
+import com.vedioai.server.common.media.ProcessRunner;
 import com.vedioai.server.media.storage.FileStore;
 import com.vedioai.server.narration.config.NarrationProperties;
 import com.vedioai.server.narration.domain.NarrationSegment;
@@ -24,6 +32,7 @@ import com.vedioai.server.narration.tts.NarrationTts;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -39,9 +48,12 @@ public class NarrationRenderWorker {
     private final FileStore fileStore;
     private final ArtifactService artifactService;
     private final ObjectMapper objectMapper;
+    private final ProcessRunner processRunner;
     private final boolean workerEnabled;
     private final WorkerRunner workerRunner;
     private final JobLeaseRenewer leaseRenewer;
+    private final Executor ffmpegExecutor;
+    private final Executor aiIoExecutor;
 
     public NarrationRenderWorker(
             NarrationRepository repository,
@@ -50,9 +62,12 @@ public class NarrationRenderWorker {
             FileStore fileStore,
             ArtifactService artifactService,
             ObjectMapper objectMapper,
+            ProcessRunner processRunner,
             @Value("${vedioai.narration.worker-enabled:true}") boolean workerEnabled,
             WorkerRunner workerRunner,
-            JobLeaseRenewer leaseRenewer) {
+            JobLeaseRenewer leaseRenewer,
+            @Qualifier(ExecutorConfig.FFMPEG_EXECUTOR) Executor ffmpegExecutor,
+            @Qualifier(ExecutorConfig.AI_IO_EXECUTOR) Executor aiIoExecutor) {
 
         this.repository = repository;
         this.tts = tts;
@@ -60,16 +75,21 @@ public class NarrationRenderWorker {
         this.fileStore = fileStore;
         this.artifactService = artifactService;
         this.objectMapper = objectMapper;
+        this.processRunner = processRunner;
         this.workerEnabled = workerEnabled;
         this.workerRunner = workerRunner;
         this.leaseRenewer = leaseRenewer;
+        this.ffmpegExecutor = ffmpegExecutor;
+        this.aiIoExecutor = aiIoExecutor;
     }
 
     @Scheduled(
+            scheduler = ExecutorConfig.JOB_DISPATCH_SCHEDULER,
             fixedDelayString = "${vedioai.narration.worker-interval-ms:3000}",
             initialDelayString = "3000")
     public void scheduledRun() {
-        workerRunner.run("narration-render", workerEnabled, this::runOnce);
+        workerRunner.dispatch(
+                "narration-render", workerEnabled, ffmpegExecutor, this::runOnce);
     }
 
     public boolean runOnce() {
@@ -95,7 +115,8 @@ public class NarrationRenderWorker {
                 }
                 workDir = Files.createTempDirectory("vedioai-narration-");
                 String source = fileStore.readableSource(job.objectKey());
-                List<Path> voices = synthesize(job, snapshot, workDir);
+                repository.updateRenderStage(job, "TTS");
+                List<Path> voices = synthesize(snapshot, workDir);
                 repository.updateRenderStage(job, "MIXING");
                 Path output = workDir.resolve("narration.mp4");
                 mix(source, voices, snapshot, job.audioCodec(), output);
@@ -133,21 +154,84 @@ public class NarrationRenderWorker {
         }
     }
 
-    private List<Path> synthesize(RenderJob job, Snapshot snapshot, Path workDir) {
+    List<Path> synthesize(Snapshot snapshot, Path workDir) {
         List<NarrationSegment> segments = snapshot.segments();
         String voice = NarrationVoice.providerVoice(
                 snapshot.voice(), properties.getTtsModel());
-        List<Path> files = new ArrayList<>(segments.size());
-        for (int i = 0; i < segments.size(); i++) {
-            Path output = workDir.resolve(String.format(Locale.ROOT, "tts-%03d.mp3", i + 1));
-            tts.synthesize(segments.get(i).text(), voice, snapshot.speed(), output);
-            if (!Files.isRegularFile(output) || sizeQuietly(output) == 0) {
-                throw new IllegalStateException("TTS 返回空音频");
+        int parallelism = Math.max(1, properties.getTtsParallelism());
+        Path[] files = new Path[segments.size()];
+
+        if (segments.size() == 1 || parallelism == 1) {
+            for (int i = 0; i < segments.size(); i++) {
+                files[i] = synthesizeOne(segments.get(i), i, voice, snapshot.speed(), workDir);
             }
-            files.add(output);
-            repository.updateRenderStage(job, "TTS");
+            return Arrays.asList(files);
         }
-        return files;
+
+        Semaphore permits = new Semaphore(parallelism);
+        AtomicBoolean cancelled = new AtomicBoolean(false);
+        List<CompletableFuture<Void>> futures = new ArrayList<>(segments.size());
+
+        for (int i = 0; i < segments.size(); i++) {
+            final int index = i;
+            final NarrationSegment segment = segments.get(i);
+            CompletableFuture<Void> future = CompletableFuture.runAsync(() -> {
+                if (cancelled.get()) {
+                    return;
+                }
+                boolean acquired = false;
+                try {
+                    permits.acquire();
+                    acquired = true;
+                    if (cancelled.get()) {
+                        return;
+                    }
+                    files[index] = synthesizeOne(segment, index, voice, snapshot.speed(), workDir);
+                } catch (InterruptedException exception) {
+                    Thread.currentThread().interrupt();
+                    cancelled.set(true);
+                    throw new IllegalStateException("TTS 合成被中断", exception);
+                } catch (RuntimeException exception) {
+                    cancelled.set(true);
+                    throw exception;
+                } finally {
+                    if (acquired) {
+                        permits.release();
+                    }
+                }
+            }, aiIoExecutor);
+            futures.add(future);
+        }
+
+        try {
+            CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).join();
+        } catch (CompletionException exception) {
+            cancelled.set(true);
+            for (CompletableFuture<Void> future : futures) {
+                future.cancel(true);
+            }
+            Throwable cause = exception.getCause();
+            if (cause instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            throw new IllegalStateException("TTS 并行合成失败", cause);
+        }
+        return Arrays.asList(files);
+    }
+
+    private Path synthesizeOne(
+            NarrationSegment segment,
+            int index,
+            String voice,
+            double speed,
+            Path workDir) {
+
+        Path output = workDir.resolve(String.format(Locale.ROOT, "tts-%03d.mp3", index + 1));
+        tts.synthesize(segment.text(), voice, speed, output);
+        if (!Files.isRegularFile(output) || sizeQuietly(output) == 0) {
+            throw new IllegalStateException("TTS 返回空音频");
+        }
+        return output;
     }
 
     private void mix(
@@ -221,12 +305,9 @@ public class NarrationRenderWorker {
         command.add("-shortest");
         command.add(output.toString());
 
-        Process process = new ProcessBuilder(command)
-                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                .redirectError(ProcessBuilder.Redirect.DISCARD)
-                .start();
-        if (!process.waitFor(20, TimeUnit.MINUTES) || process.exitValue() != 0) {
-            process.destroyForcibly();
+        ProcessRunner.ProcessResult result = processRunner.runMedia(
+                "ffmpeg-narration-mix", command, Duration.ofMinutes(20));
+        if (!result.succeeded()) {
             throw new IllegalStateException("成片合成失败");
         }
     }

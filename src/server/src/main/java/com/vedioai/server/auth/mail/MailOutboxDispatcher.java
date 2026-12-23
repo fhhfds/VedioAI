@@ -1,6 +1,7 @@
 package com.vedioai.server.auth.mail;
 
 import com.vedioai.server.auth.config.VedioaiAuthProperties;
+import com.vedioai.server.common.async.ExecutorConfig;
 import com.vedioai.server.common.async.WorkerRunner;
 import java.sql.Timestamp;
 import java.time.Duration;
@@ -47,6 +48,7 @@ public class MailOutboxDispatcher {
     }
 
     @Scheduled(
+            scheduler = ExecutorConfig.FAST_TASK_SCHEDULER,
             fixedDelayString = "${vedioai.auth.mail.dispatch-interval-ms:2000}",
             initialDelayString = "1000")
     public void scheduledDispatch() {
@@ -56,7 +58,7 @@ public class MailOutboxDispatcher {
             } catch (RuntimeException exception) {
                 log.warn("mail_dispatch_cycle_failed type={}",
                         exception.getClass().getSimpleName());
-                return false;
+                throw exception;
             }
         });
     }

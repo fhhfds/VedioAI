@@ -227,9 +227,18 @@ async function confirmDelete() {
   }
 }
 
-async function startPlayback() {
+let playbackRetried = false
+
+function startPlayback() {
+  void loadPlaybackTicket(false)
+}
+
+async function loadPlaybackTicket(isRetry: boolean) {
   if (!detail.value || playbackLoading.value) return
 
+  if (!isRetry) {
+    playbackRetried = false
+  }
   playbackLoading.value = true
   playbackError.value = ''
   try {
@@ -245,6 +254,11 @@ async function startPlayback() {
 }
 
 function playbackFailed() {
+  if (!playbackRetried && detail.value) {
+    playbackRetried = true
+    void loadPlaybackTicket(true)
+    return
+  }
   playbackUrl.value = ''
   playbackError.value = '播放失败'
 }

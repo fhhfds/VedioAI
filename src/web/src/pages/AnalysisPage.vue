@@ -716,8 +716,13 @@ function onComposerKeydown(event: KeyboardEvent) {
   }
 }
 
-async function loadPlayback(mediaId: string) {
+let playbackRetried = false
+
+async function loadPlayback(mediaId: string, isRetry = false) {
   const seq = ++playbackSequence
+  if (!isRetry) {
+    playbackRetried = false
+  }
   playbackUrl.value = ''
   playbackError.value = ''
   if (!mediaId) return
@@ -733,6 +738,21 @@ async function loadPlayback(mediaId: string) {
   } finally {
     if (seq === playbackSequence) playbackLoading.value = false
   }
+}
+
+function handlePlaybackError() {
+  if (!playbackRetried && activePreviewMediaId.value) {
+    playbackRetried = true
+    if (videoRef.value && Number.isFinite(videoRef.value.currentTime) && videoRef.value.currentTime > 0) {
+      pendingSeek = {
+        mediaId: activePreviewMediaId.value,
+        seconds: videoRef.value.currentTime,
+      }
+    }
+    void loadPlayback(activePreviewMediaId.value, true)
+    return
+  }
+  playbackError.value = '视频加载失败'
 }
 
 function onVideoMetadataLoaded() {
@@ -1341,7 +1361,7 @@ function formatBytes(value: number) {
               controls
               playsinline
               @loadedmetadata="onVideoMetadataLoaded"
-              @error="playbackError = '视频加载失败'"
+              @error="handlePlaybackError"
             ></video>
             <div v-else class="preview-empty">
               {{ playbackLoading ? '视频加载中…' : playbackError || '选择工作区视频预览' }}

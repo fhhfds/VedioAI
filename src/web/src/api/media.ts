@@ -90,7 +90,7 @@ export interface UploadCompletion {
 
 export interface PlaybackTicket {
   mediaId: string
-  delivery: 'TICKET_PROXY'
+  delivery: 'TICKET_PROXY' | 'PRESIGNED_DIRECT'
   url: string
   expiresAt: string
   supportsRange: boolean

@@ -1,10 +1,8 @@
 package com.vedioai.server.analysis.provider;
 
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -17,6 +15,7 @@ import com.vedioai.server.analysis.domain.AnalysisInput;
 import com.vedioai.server.analysis.domain.AnalysisProvider;
 import com.vedioai.server.analysis.domain.AnalysisQuestionInput;
 import com.vedioai.server.analysis.domain.AnalysisReport;
+import com.vedioai.server.common.http.ExternalHttpClient;
 
 public class OpenAiAnalysisProvider implements AnalysisProvider {
 
@@ -28,14 +27,16 @@ public class OpenAiAnalysisProvider implements AnalysisProvider {
 
     private final AnalysisProperties properties;
     private final ObjectMapper objectMapper;
-    private final HttpClient client;
+    private final ExternalHttpClient httpClient;
 
-    public OpenAiAnalysisProvider(AnalysisProperties properties, ObjectMapper objectMapper) {
+    public OpenAiAnalysisProvider(
+            AnalysisProperties properties,
+            ObjectMapper objectMapper,
+            ExternalHttpClient httpClient) {
+
         this.properties = properties;
         this.objectMapper = objectMapper;
-        this.client = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(10))
-                .build();
+        this.httpClient = httpClient;
     }
 
     @Override
@@ -114,7 +115,8 @@ public class OpenAiAnalysisProvider implements AnalysisProvider {
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build();
-        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = httpClient.send(
+                "llm-analysis", request, HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             throw new AnalysisProviderException("AI 服务返回 HTTP " + response.statusCode());
         }

@@ -151,13 +151,18 @@ async function loadMedia() {
   }
 }
 
-async function loadTicket(mediaId: string) {
+let playbackRetried = false
+
+async function loadTicket(mediaId: string, isRetry = false) {
   const seq = ++ticketSequence
+  if (!isRetry) {
+    playbackRetried = false
+    playing.value = false
+    currentTime.value = 0
+    duration.value = 0
+  }
   playbackUrl.value = ''
   playbackError.value = ''
-  playing.value = false
-  currentTime.value = 0
-  duration.value = 0
   if (!mediaId) return
 
   playbackLoading.value = true
@@ -171,6 +176,15 @@ async function loadTicket(mediaId: string) {
   } finally {
     if (seq === ticketSequence) playbackLoading.value = false
   }
+}
+
+function handlePlaybackError() {
+  if (!playbackRetried && selectedMediaId.value) {
+    playbackRetried = true
+    void loadTicket(selectedMediaId.value, true)
+    return
+  }
+  playbackError.value = '视频加载失败'
 }
 
 watch(selectedMediaId, (id) => {
@@ -744,7 +758,7 @@ onUnmounted(() => {
               @play="playing = true"
               @pause="playing = false"
               @ended="playing = false"
-              @error="playbackError = '视频加载失败'"
+              @error="handlePlaybackError"
             ></video>
             <div v-else class="monitor-placeholder">
               <span>{{ playbackLoading ? '正在加载视频…' : playbackError || '选择素材开始审片' }}</span>

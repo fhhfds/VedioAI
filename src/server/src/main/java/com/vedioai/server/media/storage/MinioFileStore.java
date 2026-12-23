@@ -3,12 +3,16 @@ package com.vedioai.server.media.storage;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.SequenceInputStream;
+import java.nio.charset.StandardCharsets;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -16,6 +20,8 @@ import com.vedioai.server.media.config.MediaProperties;
 import com.vedioai.server.media.exception.MediaApiException;
 
 import io.minio.BucketExistsArgs;
+import io.minio.ComposeObjectArgs;
+import io.minio.ComposeSource;
 import io.minio.GetObjectArgs;
 import io.minio.GetPresignedObjectUrlArgs;
 import io.minio.MakeBucketArgs;
@@ -23,8 +29,12 @@ import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
 import io.minio.RemoveObjectArgs;
 import io.minio.StatObjectArgs;
+import io.minio.StatObjectResponse;
 import io.minio.http.Method;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -33,11 +43,15 @@ import org.springframework.stereotype.Component;
 @ConditionalOnProperty(name = "vedioai.media.storage-type", havingValue = "minio")
 public class MinioFileStore implements FileStore {
 
+    public static final long MIN_COMPOSE_PART_BYTES = 5L * 1024 * 1024;
     private static final String STORAGE_PROFILE = "minio";
+    private static final int MAX_PRESIGNED_EXPIRY_SECONDS = 7 * 24 * 3600;
+    private static final Logger log = LoggerFactory.getLogger(MinioFileStore.class);
 
     private final MinioClient client;
     private final String bucket;
 
+    @Autowired
     public MinioFileStore(MediaProperties properties) {
         MediaProperties.Minio minio = properties.getMinio();
         if (minio.getAccessKey() == null || minio.getAccessKey().isBlank()
@@ -51,6 +65,11 @@ public class MinioFileStore implements FileStore {
                 .credentials(minio.getAccessKey(), minio.getSecretKey())
                 .build();
         ensureBucket();
+    }
+
+    MinioFileStore(MinioClient client, String bucket) {
+        this.client = client;
+        this.bucket = bucket;
     }
 
     @Override
@@ -86,16 +105,95 @@ public class MinioFileStore implements FileStore {
             List<String> partKeys,
             long expectedBytes) throws IOException {
 
-        String objectKey = "uploads/" + uploadUid + "/original-" + UUID.randomUUID();
-        MessageDigest digest = sha256();
-        List<InputStream> streams;
-        try {
-            streams = partKeys.stream()
-                    .map(this::open)
-                    .toList();
-        } catch (RuntimeException exception) {
-            throw exception;
+        return storeOriginal(uploadUid, partKeys, List.of(), expectedBytes);
+    }
+
+    @Override
+    public StoredObject storeOriginal(
+            String uploadUid,
+            List<String> partKeys,
+            List<String> partSha256s,
+            long expectedBytes) throws IOException {
+
+        if (partKeys == null || partKeys.isEmpty()) {
+            throw new IOException("part keys must not be empty");
         }
+
+        String objectKey = "uploads/" + uploadUid + "/original-" + UUID.randomUUID();
+        List<StatObjectResponse> stats = new ArrayList<>(partKeys.size());
+        long totalSize = 0;
+        boolean canComposeServerSide = true;
+
+        for (int i = 0; i < partKeys.size(); i++) {
+            StatObjectResponse stat = stat(partKeys.get(i));
+            stats.add(stat);
+            totalSize += stat.size();
+            boolean isNonFinalPart = i < partKeys.size() - 1;
+            if (isNonFinalPart && stat.size() < MIN_COMPOSE_PART_BYTES) {
+                canComposeServerSide = false;
+            }
+        }
+
+        if (totalSize != expectedBytes) {
+            throw new IOException("assembled object size mismatch");
+        }
+
+        if (canComposeServerSide) {
+            return composeServerSide(objectKey, partKeys, partSha256s, stats, expectedBytes);
+        }
+
+        log.info("minio_compose_fallback_streaming uploadUid={} parts={} reason=part_below_5mib",
+                uploadUid, partKeys.size());
+        return storeOriginalStreaming(objectKey, partKeys, expectedBytes);
+    }
+
+    private StoredObject composeServerSide(
+            String objectKey,
+            List<String> partKeys,
+            List<String> partSha256s,
+            List<StatObjectResponse> stats,
+            long expectedBytes) throws IOException {
+
+        List<ComposeSource> sources = partKeys.stream()
+                .map(key -> ComposeSource.builder()
+                        .bucket(bucket)
+                        .object(key)
+                        .build())
+                .toList();
+
+        try {
+            client.composeObject(ComposeObjectArgs.builder()
+                    .bucket(bucket)
+                    .object(objectKey)
+                    .sources(sources)
+                    .build());
+            long actualSize = statSize(objectKey);
+            if (actualSize != expectedBytes) {
+                delete(objectKey);
+                throw new IOException("assembled object size mismatch");
+            }
+            String compositeSha256 = computeCompositeSha256(partSha256s, stats);
+            log.info("minio_compose_succeeded objectKey={} parts={} bytes={}",
+                    objectKey, partKeys.size(), actualSize);
+            return new StoredObject(objectKey, actualSize, compositeSha256);
+        } catch (IOException exception) {
+            delete(objectKey);
+            throw exception;
+        } catch (Exception exception) {
+            delete(objectKey);
+            throw new IOException("unable to compose media object on MinIO", exception);
+        }
+    }
+
+    private StoredObject storeOriginalStreaming(
+            String objectKey,
+            List<String> partKeys,
+            long expectedBytes) throws IOException {
+
+        MessageDigest digest = sha256();
+        List<InputStream> streams = partKeys.stream()
+                .map(this::open)
+                .toList();
 
         try (SequenceInputStream sequence = new SequenceInputStream(
                 Collections.enumeration(streams));
@@ -114,6 +212,37 @@ public class MinioFileStore implements FileStore {
             delete(objectKey);
             throw exception;
         }
+    }
+
+    private static String computeCompositeSha256(
+            List<String> partSha256s,
+            List<StatObjectResponse> stats) {
+
+        if (partSha256s != null && partSha256s.size() == stats.size() && !partSha256s.isEmpty()) {
+            boolean allValid = partSha256s.stream()
+                    .allMatch(hash -> hash != null && hash.length() == 64);
+            if (allValid) {
+                if (partSha256s.size() == 1) {
+                    return partSha256s.get(0).toLowerCase();
+                }
+                MessageDigest digest = sha256();
+                for (String partHash : partSha256s) {
+                    digest.update(partHash.toLowerCase().getBytes(StandardCharsets.US_ASCII));
+                    digest.update((byte) ':');
+                }
+                return HexFormat.of().formatHex(digest.digest());
+            }
+        }
+
+        MessageDigest digest = sha256();
+        for (StatObjectResponse stat : stats) {
+            String etag = stat.etag() == null ? "" : stat.etag();
+            digest.update(etag.getBytes(StandardCharsets.UTF_8));
+            digest.update((byte) ':');
+            digest.update(Long.toString(stat.size()).getBytes(StandardCharsets.US_ASCII));
+            digest.update((byte) ';');
+        }
+        return HexFormat.of().formatHex(digest.digest());
     }
 
     @Override
@@ -153,6 +282,24 @@ public class MinioFileStore implements FileStore {
                             .build());
         } catch (Exception exception) {
             throw new IOException("unable to create readable object url", exception);
+        }
+    }
+
+    @Override
+    public Optional<String> presignedPlaybackUrl(String objectKey, Duration ttl) throws IOException {
+        long seconds = ttl == null ? 180L : ttl.toSeconds();
+        int boundedSeconds = (int) Math.max(1L, Math.min(MAX_PRESIGNED_EXPIRY_SECONDS, seconds));
+        try {
+            String url = client.getPresignedObjectUrl(
+                    GetPresignedObjectUrlArgs.builder()
+                            .method(Method.GET)
+                            .bucket(bucket)
+                            .object(objectKey)
+                            .expiry(boundedSeconds, TimeUnit.SECONDS)
+                            .build());
+            return Optional.of(url);
+        } catch (Exception exception) {
+            throw new IOException("unable to create presigned playback url", exception);
         }
     }
 
@@ -218,15 +365,19 @@ public class MinioFileStore implements FileStore {
         }
     }
 
-    private long statSize(String objectKey) throws IOException {
+    private StatObjectResponse stat(String objectKey) throws IOException {
         try {
             return client.statObject(StatObjectArgs.builder()
                     .bucket(bucket)
                     .object(objectKey)
-                    .build()).size();
+                    .build());
         } catch (Exception exception) {
             throw new IOException("unable to stat media object", exception);
         }
+    }
+
+    private long statSize(String objectKey) throws IOException {
+        return stat(objectKey).size();
     }
 
     private void ensureBucket() {

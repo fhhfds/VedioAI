@@ -3,6 +3,7 @@ package com.vedioai.server.artifact.worker;
 import com.vedioai.server.artifact.config.ArtifactProperties;
 import com.vedioai.server.artifact.repository.ArtifactRepository;
 import com.vedioai.server.artifact.repository.ArtifactRepository.CleanupJob;
+import com.vedioai.server.common.async.ExecutorConfig;
 import com.vedioai.server.common.async.WorkerRunner;
 import com.vedioai.server.media.storage.FileStore;
 
@@ -34,6 +35,7 @@ public class ArtifactCleanupWorker {
     }
 
     @Scheduled(
+            scheduler = ExecutorConfig.FAST_TASK_SCHEDULER,
             fixedDelayString = "${vedioai.artifact.cleanup-interval-ms:60000}",
             initialDelayString = "10000")
     public void scheduledRun() {
@@ -47,15 +49,20 @@ public class ArtifactCleanupWorker {
         }
 
         if (fileStore.delete(job.objectKey())) {
-            repository.markCleanupDone(job.id());
+            boolean updated = repository.markCleanupDone(job.id(), job.fenceToken());
+            if (!updated) {
+                log.warn("artifact_cleanup_fence_lost artifactId={} fenceToken={}",
+                        job.artifactUid(), job.fenceToken());
+                return true;
+            }
             log.info("artifact_cleanup_succeeded artifactId={}", job.artifactUid());
             return true;
         }
 
-        int attempts = repository.cleanupAttempts(job.id());
-        repository.markCleanupFailed(job.id(), "对象删除失败", attempts);
-        log.warn("artifact_cleanup_failed artifactId={} attempts={}",
-                job.artifactUid(), attempts);
+        boolean updated = repository.markCleanupFailed(
+                job.id(), job.fenceToken(), "对象删除失败", job.attemptNo());
+        log.warn("artifact_cleanup_failed artifactId={} attempts={} updated={}",
+                job.artifactUid(), job.attemptNo(), updated);
         return true;
     }
 }

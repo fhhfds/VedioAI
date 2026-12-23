@@ -3,7 +3,9 @@ package com.vedioai.server.media.worker;
 import java.io.IOException;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.concurrent.Executor;
 
+import com.vedioai.server.common.async.ExecutorConfig;
 import com.vedioai.server.common.async.JobLeaseRenewer;
 import com.vedioai.server.common.async.WorkerRunner;
 import com.vedioai.server.media.config.MediaProperties;
@@ -18,6 +20,7 @@ import com.vedioai.server.media.storage.FileStore;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -33,6 +36,7 @@ public class MediaIngestWorker {
     private final MediaProperties properties;
     private final WorkerRunner workerRunner;
     private final JobLeaseRenewer leaseRenewer;
+    private final Executor ffmpegExecutor;
 
     public MediaIngestWorker(
             MediaIngestRepository mediaIngestRepository,
@@ -41,7 +45,8 @@ public class MediaIngestWorker {
             FileStore fileStore,
             MediaProperties properties,
             WorkerRunner workerRunner,
-            JobLeaseRenewer leaseRenewer) {
+            JobLeaseRenewer leaseRenewer,
+            @Qualifier(ExecutorConfig.FFMPEG_EXECUTOR) Executor ffmpegExecutor) {
 
         this.mediaIngestRepository = mediaIngestRepository;
         this.uploadRepository = uploadRepository;
@@ -50,13 +55,16 @@ public class MediaIngestWorker {
         this.properties = properties;
         this.workerRunner = workerRunner;
         this.leaseRenewer = leaseRenewer;
+        this.ffmpegExecutor = ffmpegExecutor;
     }
 
     @Scheduled(
+            scheduler = ExecutorConfig.JOB_DISPATCH_SCHEDULER,
             fixedDelayString = "${vedioai.media.worker-interval-ms:2000}",
             initialDelayString = "3000")
     public void scheduledRun() {
-        workerRunner.run("media-ingest", properties.isWorkerEnabled(), this::runOnce);
+        workerRunner.dispatch(
+                "media-ingest", properties.isWorkerEnabled(), ffmpegExecutor, this::runOnce);
     }
 
     public boolean runOnce() {
@@ -83,8 +91,9 @@ public class MediaIngestWorker {
                 }
 
                 List<String> keys = parts.stream().map(UploadPartAsset::objectKey).toList();
+                List<String> partSha256s = parts.stream().map(UploadPartAsset::sha256).toList();
                 FileStore.StoredObject original = fileStore.storeOriginal(
-                        job.uploadUid(), keys, job.expectedSizeBytes());
+                        job.uploadUid(), keys, partSha256s, job.expectedSizeBytes());
                 assetId = mediaIngestRepository.insertOriginalAsset(
                         job,
                         fileStore.storageProfile(),

@@ -3,69 +3,94 @@ package com.vedioai.server.analysis.service;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.vedioai.server.analysis.config.AnalysisProperties;
 import com.vedioai.server.analysis.provider.AnalysisProviderException;
+import com.vedioai.server.common.http.ExternalHttpClient;
+import com.vedioai.server.common.media.ProcessRunner;
+import com.vedioai.server.media.domain.TranscriptSegment;
+import com.vedioai.server.media.service.AsrTranscriptionPort;
 import com.vedioai.server.media.storage.FileStore;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 @Service
-public class AudioTranscriptionService {
+public class AudioTranscriptionService implements AsrTranscriptionPort {
+
+    private static final Logger log = LoggerFactory.getLogger(AudioTranscriptionService.class);
 
     private final AnalysisProperties properties;
     private final FileStore fileStore;
     private final ObjectMapper objectMapper;
-    private final HttpClient client;
+    private final ExternalHttpClient httpClient;
+    private final ProcessRunner processRunner;
 
     public AudioTranscriptionService(
             AnalysisProperties properties,
             FileStore fileStore,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            ExternalHttpClient httpClient,
+            ProcessRunner processRunner) {
 
         this.properties = properties;
         this.fileStore = fileStore;
         this.objectMapper = objectMapper;
-        this.client = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(10))
-                .build();
+        this.httpClient = httpClient;
+        this.processRunner = processRunner;
+    }
+
+    @Override
+    public boolean isEnabled() {
+        return properties.isAsrEnabled()
+                && properties.getApiKey() != null
+                && !properties.getApiKey().isBlank();
+    }
+
+    @Override
+    public String modelName() {
+        return properties.getAsrModel();
     }
 
     public String transcribe(String objectKey) {
-        if (!properties.isAsrEnabled()
-                || properties.getApiKey() == null
-                || properties.getApiKey().isBlank()) {
+        TranscriptPayload payload = transcribeDetailed(objectKey, null);
+        return payload == null ? null : payload.fullText();
+    }
+
+    @Override
+    public TranscriptPayload transcribeDetailed(String objectKey, Long durationMs) {
+        if (!isEnabled()) {
             return null;
         }
 
         Path audio = null;
         try {
             audio = Files.createTempFile("vedioai-asr-", ".mp3");
-            Process process = new ProcessBuilder(
-                    "ffmpeg", "-y",
-                    "-i", fileStore.readableSource(objectKey),
-                    "-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k",
-                    "-f", "mp3",
-                    audio.toString())
-                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                    .redirectError(ProcessBuilder.Redirect.DISCARD)
-                    .start();
-            if (!process.waitFor(10, TimeUnit.MINUTES) || process.exitValue() != 0) {
-                process.destroyForcibly();
+            ProcessRunner.ProcessResult result = processRunner.runMedia(
+                    "ffmpeg-asr-extract",
+                    List.of(
+                            "ffmpeg", "-y",
+                            "-i", fileStore.readableSource(objectKey),
+                            "-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k",
+                            "-f", "mp3",
+                            audio.toString()),
+                    Duration.ofMinutes(10));
+            if (!result.succeeded()) {
                 throw new AnalysisProviderException("ASR 音频提取失败");
             }
-            return request(audio);
+            return request(audio, durationMs);
         } catch (IOException exception) {
             throw new AnalysisProviderException("ASR 音频处理失败", exception);
         } catch (InterruptedException exception) {
@@ -82,17 +107,35 @@ public class AudioTranscriptionService {
         }
     }
 
-    private String request(Path audio) throws IOException {
+    private TranscriptPayload request(Path audio, Long durationMs) throws IOException {
+        // shortcut: ASR request is buffered in memory; stream it if long audio becomes common.
+        byte[] audioBytes = Files.readAllBytes(audio);
+        HttpResponse<String> response = sendAsrRequest(audioBytes, true);
+        if (response.statusCode() == 400 || response.statusCode() == 422) {
+            log.info("asr_verbose_json_rejected status={} falling_back_to_plain_json",
+                    response.statusCode());
+            response = sendAsrRequest(audioBytes, false);
+        }
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw new AnalysisProviderException("ASR 服务返回 HTTP " + response.statusCode());
+        }
+        return parseTranscriptJson(response.body(), durationMs, objectMapper);
+    }
+
+    private HttpResponse<String> sendAsrRequest(byte[] audioBytes, boolean requestVerboseSegments)
+            throws IOException {
+
         String boundary = "----VedioAI" + UUID.randomUUID();
         ByteArrayOutputStream body = new ByteArrayOutputStream();
-        write(body, "--" + boundary + "\r\n");
-        write(body, "Content-Disposition: form-data; name=\"model\"\r\n\r\n");
-        write(body, properties.getAsrModel() + "\r\n");
+        writeField(body, boundary, "model", properties.getAsrModel());
+        if (requestVerboseSegments) {
+            writeField(body, boundary, "response_format", "verbose_json");
+            writeField(body, boundary, "timestamp_granularities[]", "segment");
+        }
         write(body, "--" + boundary + "\r\n");
         write(body, "Content-Disposition: form-data; name=\"file\"; filename=\"audio.mp3\"\r\n");
         write(body, "Content-Type: audio/mpeg\r\n\r\n");
-        // shortcut: ASR request is buffered in memory; stream it if long audio becomes common.
-        body.write(Files.readAllBytes(audio));
+        body.write(audioBytes);
         write(body, "\r\n--" + boundary + "--\r\n");
 
         HttpRequest request = HttpRequest.newBuilder(URI.create(properties.getAsrUrl()))
@@ -102,18 +145,84 @@ public class AudioTranscriptionService {
                 .POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray()))
                 .build();
         try {
-            HttpResponse<String> response = client.send(
-                    request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                throw new AnalysisProviderException("ASR 服务返回 HTTP " + response.statusCode());
-            }
-            JsonNode root = objectMapper.readTree(response.body());
-            String text = root.path("text").asText("");
-            return text.isBlank() ? null : text;
+            return httpClient.send("asr", request, HttpResponse.BodyHandlers.ofString());
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             throw new AnalysisProviderException("ASR 请求被中断", exception);
         }
+    }
+
+    static TranscriptPayload parseTranscriptJson(
+            String responseBody,
+            Long durationMs,
+            ObjectMapper objectMapper) throws IOException {
+
+        JsonNode root = objectMapper.readTree(responseBody);
+        String language = blankToNull(root.path("language").asText(null));
+        List<TranscriptSegment> segments = new ArrayList<>();
+        JsonNode segmentsNode = root.path("segments");
+        if (segmentsNode.isArray()) {
+            int seq = 0;
+            for (JsonNode item : segmentsNode) {
+                String segText = item.path("text").asText("").trim();
+                if (segText.isEmpty()) {
+                    continue;
+                }
+                long startMs = toMillis(item.path("start"));
+                long endMs = Math.max(startMs, toMillis(item.path("end")));
+                segments.add(new TranscriptSegment(seq++, startMs, endMs, segText));
+            }
+        }
+
+        String fullText = root.path("text").asText("").trim();
+        if (fullText.isEmpty() && !segments.isEmpty()) {
+            StringBuilder joined = new StringBuilder();
+            for (TranscriptSegment segment : segments) {
+                if (!joined.isEmpty()) {
+                    joined.append('\n');
+                }
+                joined.append(segment.text());
+            }
+            fullText = joined.toString();
+        }
+        if (fullText.isEmpty()) {
+            return null;
+        }
+        if (segments.isEmpty()) {
+            long fallbackEnd = durationMs != null && durationMs > 0 ? durationMs : 0L;
+            segments = List.of(new TranscriptSegment(0, 0L, fallbackEnd, fullText));
+        }
+        return new TranscriptPayload(fullText, language, List.copyOf(segments));
+    }
+
+    private static long toMillis(JsonNode secondsNode) {
+        if (secondsNode == null || secondsNode.isMissingNode() || secondsNode.isNull()) {
+            return 0L;
+        }
+        double seconds = secondsNode.asDouble(0.0);
+        if (!Double.isFinite(seconds) || seconds <= 0.0) {
+            return 0L;
+        }
+        return Math.round(seconds * 1000.0);
+    }
+
+    private static String blankToNull(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.length() > 24 ? trimmed.substring(0, 24) : trimmed;
+    }
+
+    private static void writeField(
+            ByteArrayOutputStream body,
+            String boundary,
+            String name,
+            String value) throws IOException {
+
+        write(body, "--" + boundary + "\r\n");
+        write(body, "Content-Disposition: form-data; name=\"" + name + "\"\r\n\r\n");
+        write(body, value + "\r\n");
     }
 
     private static void write(ByteArrayOutputStream output, String value) throws IOException {

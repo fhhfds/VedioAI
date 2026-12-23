@@ -42,6 +42,12 @@ public class MediaProperties {
     @NotNull
     private Duration playbackTicketTtl = Duration.ofMinutes(5);
 
+    @NotBlank
+    private String playbackMode = "auto";
+
+    @NotNull
+    private Duration presignedPlaybackTtl = Duration.ofMinutes(3);
+
     @NotEmpty
     private List<String> allowedExtensions = List.of("mp4");
 
@@ -129,6 +135,22 @@ public class MediaProperties {
 
     public void setPlaybackTicketTtl(Duration playbackTicketTtl) {
         this.playbackTicketTtl = playbackTicketTtl;
+    }
+
+    public String getPlaybackMode() {
+        return playbackMode;
+    }
+
+    public void setPlaybackMode(String playbackMode) {
+        this.playbackMode = playbackMode;
+    }
+
+    public Duration getPresignedPlaybackTtl() {
+        return presignedPlaybackTtl;
+    }
+
+    public void setPresignedPlaybackTtl(Duration presignedPlaybackTtl) {
+        this.presignedPlaybackTtl = presignedPlaybackTtl;
     }
 
     public List<String> getAllowedExtensions() {

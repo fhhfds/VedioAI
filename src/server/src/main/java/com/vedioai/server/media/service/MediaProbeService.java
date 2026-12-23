@@ -1,11 +1,12 @@
 package com.vedioai.server.media.service;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 
+import com.vedioai.server.common.media.ProcessRunner;
 import com.vedioai.server.media.config.MediaProperties;
 import com.vedioai.server.media.domain.MediaProbeResult;
 import com.vedioai.server.media.exception.MediaProbeException;
@@ -16,27 +17,26 @@ import org.springframework.stereotype.Service;
 public class MediaProbeService {
 
     private final MediaProperties properties;
+    private final ProcessRunner processRunner;
 
-    public MediaProbeService(MediaProperties properties) {
+    public MediaProbeService(MediaProperties properties, ProcessRunner processRunner) {
         this.properties = properties;
+        this.processRunner = processRunner;
     }
 
     public MediaProbeResult probe(String source) {
-        Process process;
+        ProcessRunner.ProcessResult result;
         try {
-            process = new ProcessBuilder(
+            result = processRunner.runProbe(
                     "ffprobe",
-                    "-v", "error",
-                    "-show_entries",
-                    "format=format_name,duration:stream=index,codec_name,codec_type,width,height",
-                    "-of", "flat",
-                    source)
-                    .redirectErrorStream(true)
-                    .start();
-            if (!process.waitFor(30, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-                throw new MediaProbeException("PROBE_TIMEOUT", "视频探测超时");
-            }
+                    List.of(
+                            "ffprobe",
+                            "-v", "error",
+                            "-show_entries",
+                            "format=format_name,duration:stream=index,codec_name,codec_type,width,height",
+                            "-of", "flat",
+                            source),
+                    Duration.ofSeconds(30));
         } catch (IOException exception) {
             throw new MediaProbeException("PROBE_UNAVAILABLE", "视频探测工具不可用");
         } catch (InterruptedException exception) {
@@ -44,17 +44,14 @@ public class MediaProbeService {
             throw new MediaProbeException("PROBE_INTERRUPTED", "视频探测被中断");
         }
 
-        String output;
-        try {
-            output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        } catch (IOException exception) {
-            throw new MediaProbeException("PROBE_FAILED", "无法读取视频信息");
+        if (result.timedOut()) {
+            throw new MediaProbeException("PROBE_TIMEOUT", "视频探测超时");
         }
-        if (process.exitValue() != 0) {
+        if (result.exitCode() != 0) {
             throw new MediaProbeException("PROBE_FAILED", "无法读取视频信息");
         }
 
-        Map<String, String> values = parse(output);
+        Map<String, String> values = parse(result.stdout());
         String format = values.get("format.format_name");
         String duration = values.get("format.duration");
         if (format == null || duration == null || !format.contains("mp4")) {

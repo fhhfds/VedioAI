@@ -1,5 +1,6 @@
 package com.vedioai.server.media.worker;
 
+import com.vedioai.server.common.async.ExecutorConfig;
 import com.vedioai.server.common.async.WorkerRunner;
 import com.vedioai.server.media.config.MediaProperties;
 import com.vedioai.server.media.repository.MediaCleanupRepository;
@@ -34,6 +35,7 @@ public class MediaCleanupWorker {
     }
 
     @Scheduled(
+            scheduler = ExecutorConfig.FAST_TASK_SCHEDULER,
             fixedDelayString = "${vedioai.media.cleanup-interval-ms:5000}",
             initialDelayString = "5000")
     public void scheduledRun() {

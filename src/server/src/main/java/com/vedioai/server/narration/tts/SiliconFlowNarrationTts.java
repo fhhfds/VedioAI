@@ -1,16 +1,15 @@
 package com.vedioai.server.narration.tts;
 
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.Map;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.vedioai.server.analysis.config.AnalysisProperties;
+import com.vedioai.server.common.http.ExternalHttpClient;
 import com.vedioai.server.narration.config.NarrationProperties;
 
 public class SiliconFlowNarrationTts implements NarrationTts {
@@ -18,19 +17,18 @@ public class SiliconFlowNarrationTts implements NarrationTts {
     private final NarrationProperties properties;
     private final AnalysisProperties analysisProperties;
     private final ObjectMapper objectMapper;
-    private final HttpClient client;
+    private final ExternalHttpClient httpClient;
 
     public SiliconFlowNarrationTts(
             NarrationProperties properties,
             AnalysisProperties analysisProperties,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            ExternalHttpClient httpClient) {
 
         this.properties = properties;
         this.analysisProperties = analysisProperties;
         this.objectMapper = objectMapper;
-        this.client = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(10))
-                .build();
+        this.httpClient = httpClient;
     }
 
     @Override
@@ -55,8 +53,8 @@ public class SiliconFlowNarrationTts implements NarrationTts {
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body))
                     .build();
-            HttpResponse<byte[]> response = client.send(
-                    request, HttpResponse.BodyHandlers.ofByteArray());
+            HttpResponse<byte[]> response = httpClient.send(
+                    "tts", request, HttpResponse.BodyHandlers.ofByteArray());
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 throw new IllegalStateException("TTS 服务返回 HTTP " + response.statusCode());
             }

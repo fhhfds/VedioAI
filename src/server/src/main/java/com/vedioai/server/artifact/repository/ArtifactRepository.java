@@ -132,14 +132,11 @@ public class ArtifactRepository {
 
     @Transactional
     public Optional<CleanupJob> claimNext() {
-        List<ArtifactRow> rows = jdbcTemplate.query(
+        List<ClaimCandidate> rows = jdbcTemplate.query(
                 """
-                SELECT a.id, a.artifact_uid, m.media_uid, m.display_name,
-                       a.kind, a.source_type, a.source_uid, a.file_name,
-                       a.size_bytes, a.content_type, a.status, a.version,
-                       a.object_key, a.created_at
+                SELECT a.id, a.artifact_uid, a.status, a.object_key,
+                       a.cleanup_attempt_no, a.cleanup_fence_token
                 FROM artifact a
-                JOIN media m ON m.id = a.media_id
                 WHERE (a.status = 'READY'
                        AND a.retain_until IS NOT NULL
                        AND a.retain_until <= UTC_TIMESTAMP(3))
@@ -147,16 +144,28 @@ public class ArtifactRepository {
                        AND a.cleanup_state IN ('QUEUED','FAILED')
                        AND (a.cleanup_next_run_at IS NULL
                             OR a.cleanup_next_run_at <= UTC_TIMESTAMP(3)))
+                   OR (a.status = 'DELETED'
+                       AND a.cleanup_state = 'RUNNING'
+                       AND a.cleanup_lease_until IS NOT NULL
+                       AND a.cleanup_lease_until < UTC_TIMESTAMP(3))
                 ORDER BY a.id
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED
                 """,
-                (rs, rowNum) -> row(rs));
+                (rs, rowNum) -> new ClaimCandidate(
+                        rs.getLong("id"),
+                        rs.getString("artifact_uid"),
+                        rs.getString("status"),
+                        rs.getString("object_key"),
+                        rs.getInt("cleanup_attempt_no"),
+                        rs.getLong("cleanup_fence_token")));
         if (rows.isEmpty()) {
             return Optional.empty();
         }
 
-        ArtifactRow row = rows.get(0);
+        ClaimCandidate row = rows.get(0);
+        int nextAttempt = row.cleanupAttemptNo() + 1;
+        long nextFence = row.cleanupFenceToken() + 1;
         if ("READY".equals(row.status())) {
             if (hasActiveReference(row.id())) {
                 jdbcTemplate.update(
@@ -173,55 +182,64 @@ public class ArtifactRepository {
                     """
                     UPDATE artifact
                     SET status = 'DELETED', cleanup_state = 'RUNNING',
-                        cleanup_attempt_no = cleanup_attempt_no + 1,
+                        cleanup_attempt_no = ?,
+                        cleanup_fence_token = ?,
                         cleanup_next_run_at = DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 10 MINUTE),
                         cleanup_lease_until = DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 10 MINUTE),
                         updated_at = UTC_TIMESTAMP(3)
                     WHERE id = ?
                     """,
+                    nextAttempt,
+                    nextFence,
                     row.id());
         } else {
             jdbcTemplate.update(
                     """
                     UPDATE artifact
                     SET cleanup_state = 'RUNNING',
-                        cleanup_attempt_no = cleanup_attempt_no + 1,
+                        cleanup_attempt_no = ?,
+                        cleanup_fence_token = ?,
                         cleanup_next_run_at = DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 10 MINUTE),
                         cleanup_lease_until = DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 10 MINUTE),
                         updated_at = UTC_TIMESTAMP(3)
                     WHERE id = ?
                     """,
+                    nextAttempt,
+                    nextFence,
                     row.id());
         }
-        return Optional.of(new CleanupJob(row.id(), row.artifactUid(), row.objectKey()));
+        return Optional.of(new CleanupJob(
+                row.id(), row.artifactUid(), row.objectKey(), nextFence, nextAttempt));
     }
 
-    public void markCleanupDone(long id) {
-        jdbcTemplate.update(
+    public boolean markCleanupDone(long id, long fenceToken) {
+        return jdbcTemplate.update(
                 """
                 UPDATE artifact
                 SET cleanup_state = 'DONE', cleanup_error = NULL,
                     cleanup_lease_until = NULL, cleanup_next_run_at = NULL,
                     updated_at = UTC_TIMESTAMP(3)
-                WHERE id = ?
+                WHERE id = ? AND cleanup_fence_token = ? AND cleanup_state = 'RUNNING'
                 """,
-                id);
+                id,
+                fenceToken) == 1;
     }
 
-    public void markCleanupFailed(long id, String message, int attemptNo) {
+    public boolean markCleanupFailed(long id, long fenceToken, String message, int attemptNo) {
         int delayMinutes = Math.min(60, Math.max(5, attemptNo * 5));
-        jdbcTemplate.update(
+        return jdbcTemplate.update(
                 """
                 UPDATE artifact
                 SET cleanup_state = 'FAILED', cleanup_error = ?,
                     cleanup_lease_until = NULL,
                     cleanup_next_run_at = DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? MINUTE),
                     updated_at = UTC_TIMESTAMP(3)
-                WHERE id = ?
+                WHERE id = ? AND cleanup_fence_token = ? AND cleanup_state = 'RUNNING'
                 """,
                 message,
                 delayMinutes,
-                id);
+                id,
+                fenceToken) == 1;
     }
 
     public int cleanupAttempts(long id) {
@@ -303,6 +321,20 @@ public class ArtifactRepository {
             String createdAt) {
     }
 
-    public record CleanupJob(long id, String artifactUid, String objectKey) {
+    public record CleanupJob(
+            long id,
+            String artifactUid,
+            String objectKey,
+            long fenceToken,
+            int attemptNo) {
+    }
+
+    private record ClaimCandidate(
+            long id,
+            String artifactUid,
+            String status,
+            String objectKey,
+            int cleanupAttemptNo,
+            long cleanupFenceToken) {
     }
 }

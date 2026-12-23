@@ -1,7 +1,9 @@
 package com.vedioai.server.publish.worker;
 
 import java.util.List;
+import java.util.concurrent.Executor;
 
+import com.vedioai.server.common.async.ExecutorConfig;
 import com.vedioai.server.common.async.JobLeaseRenewer;
 import com.vedioai.server.common.async.WorkerRunner;
 import com.vedioai.server.publish.config.PublishProperties;
@@ -15,6 +17,7 @@ import com.vedioai.server.publish.service.PublishService;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -29,6 +32,7 @@ public class PublishWorker {
     private final PublishProperties properties;
     private final WorkerRunner workerRunner;
     private final JobLeaseRenewer leaseRenewer;
+    private final Executor aiIoExecutor;
 
     public PublishWorker(
             PublishRepository repository,
@@ -36,7 +40,8 @@ public class PublishWorker {
             PublishAdapter adapter,
             PublishProperties properties,
             WorkerRunner workerRunner,
-            JobLeaseRenewer leaseRenewer) {
+            JobLeaseRenewer leaseRenewer,
+            @Qualifier(ExecutorConfig.AI_IO_EXECUTOR) Executor aiIoExecutor) {
 
         this.repository = repository;
         this.service = service;
@@ -44,13 +49,16 @@ public class PublishWorker {
         this.properties = properties;
         this.workerRunner = workerRunner;
         this.leaseRenewer = leaseRenewer;
+        this.aiIoExecutor = aiIoExecutor;
     }
 
     @Scheduled(
+            scheduler = ExecutorConfig.JOB_DISPATCH_SCHEDULER,
             fixedDelayString = "${vedioai.publish.worker-interval-ms:3000}",
             initialDelayString = "3000")
     public void scheduledRun() {
-        workerRunner.run("publish", properties.isWorkerEnabled(), this::runOnce);
+        workerRunner.dispatch(
+                "publish", properties.isWorkerEnabled(), aiIoExecutor, this::runOnce);
     }
 
     public boolean runOnce() {

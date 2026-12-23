@@ -141,28 +141,36 @@ public class LocalFileStore implements FileStore {
 
         Path target = resolve(objectKey);
         Files.createDirectories(target.getParent());
+        Path staging = target.resolveSibling(
+                target.getFileName() + "." + UUID.randomUUID() + ".tmp");
         MessageDigest digest = sha256();
         long count = 0;
-        try (DigestOutputStream output = new DigestOutputStream(
-                Files.newOutputStream(target), digest)) {
-            byte[] buffer = new byte[BUFFER_SIZE];
-            int read;
-            while ((read = input.read(buffer)) != -1) {
-                count += read;
-                if (count > expectedBytes) {
-                    throw new IOException("export exceeds declared size");
+        try {
+            try (DigestOutputStream output = new DigestOutputStream(
+                    Files.newOutputStream(staging), digest)) {
+                byte[] buffer = new byte[BUFFER_SIZE];
+                int read;
+                while ((read = input.read(buffer)) != -1) {
+                    count += read;
+                    if (count > expectedBytes) {
+                        throw new IOException("export exceeds declared size");
+                    }
+                    output.write(buffer, 0, read);
                 }
-                output.write(buffer, 0, read);
             }
+            if (count != expectedBytes) {
+                throw new IOException("export size mismatch");
+            }
+            Files.move(
+                    staging,
+                    target,
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE);
+            return new StoredObject(objectKey, count, HexFormat.of().formatHex(digest.digest()));
         } catch (IOException | RuntimeException exception) {
-            Files.deleteIfExists(target);
+            Files.deleteIfExists(staging);
             throw exception;
         }
-        if (count != expectedBytes) {
-            Files.deleteIfExists(target);
-            throw new IOException("export size mismatch");
-        }
-        return new StoredObject(objectKey, count, HexFormat.of().formatHex(digest.digest()));
     }
 
     @Override
@@ -174,11 +182,77 @@ public class LocalFileStore implements FileStore {
     public InputStream openRange(String objectKey, long offset, long length) throws IOException {
         InputStream input = Files.newInputStream(resolve(objectKey));
         try {
-            input.skipNBytes(offset);
+            if (offset > 0) {
+                input.skipNBytes(offset);
+            }
+            if (length >= 0) {
+                return new BoundedInputStream(input, length);
+            }
             return input;
         } catch (IOException exception) {
             input.close();
             throw exception;
+        }
+    }
+
+    private static final class BoundedInputStream extends InputStream {
+
+        private final InputStream delegate;
+        private long remaining;
+
+        private BoundedInputStream(InputStream delegate, long length) {
+            this.delegate = delegate;
+            this.remaining = length;
+        }
+
+        @Override
+        public int read() throws IOException {
+            if (remaining <= 0) {
+                return -1;
+            }
+            int value = delegate.read();
+            if (value >= 0) {
+                remaining--;
+            }
+            return value;
+        }
+
+        @Override
+        public int read(byte[] buffer, int off, int len) throws IOException {
+            if (len == 0) {
+                return 0;
+            }
+            if (remaining <= 0) {
+                return -1;
+            }
+            int capped = (int) Math.min(len, remaining);
+            int read = delegate.read(buffer, off, capped);
+            if (read > 0) {
+                remaining -= read;
+            }
+            return read;
+        }
+
+        @Override
+        public long skip(long n) throws IOException {
+            if (n <= 0 || remaining <= 0) {
+                return 0;
+            }
+            long skipped = delegate.skip(Math.min(n, remaining));
+            if (skipped > 0) {
+                remaining -= skipped;
+            }
+            return skipped;
+        }
+
+        @Override
+        public int available() throws IOException {
+            return (int) Math.min(delegate.available(), remaining);
+        }
+
+        @Override
+        public void close() throws IOException {
+            delegate.close();
         }
     }
 
