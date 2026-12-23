@@ -10,8 +10,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -99,6 +103,64 @@ class NarrationRenderWorkerParallelTest {
             assertTrue(elapsedMs < 650, "expected speedup over serial execution, elapsedMs=" + elapsedMs);
         } finally {
             aiPool.shutdownNow();
+        }
+    }
+
+    @Test
+    void waitsForAcceptedTasksBeforeFailingWhenExecutorRejectsSubmission() {
+        NarrationProperties properties = new NarrationProperties();
+        properties.setTtsParallelism(4);
+
+        AtomicInteger calls = new AtomicInteger();
+        AtomicInteger active = new AtomicInteger();
+        NarrationTts slowTts = (text, voiceId, speed, output) -> {
+            calls.incrementAndGet();
+            active.incrementAndGet();
+            try {
+                Thread.sleep(200);
+                Files.writeString(output, "audio:" + text, StandardCharsets.UTF_8);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("interrupted", exception);
+            } catch (IOException exception) {
+                throw new IllegalStateException(exception);
+            } finally {
+                active.decrementAndGet();
+            }
+        };
+
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(
+                1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(1));
+        try {
+            NarrationRenderWorker worker = new NarrationRenderWorker(
+                    mock(NarrationRepository.class),
+                    slowTts,
+                    properties,
+                    mock(FileStore.class),
+                    mock(ArtifactService.class),
+                    new ObjectMapper(),
+                    mock(ProcessRunner.class),
+                    false,
+                    mock(WorkerRunner.class),
+                    mock(JobLeaseRenewer.class),
+                    Runnable::run,
+                    executor);
+
+            List<NarrationSegment> segments = List.of(
+                    new NarrationSegment("s1", 0, 1000, "一"),
+                    new NarrationSegment("s2", 1000, 2000, "二"),
+                    new NarrationSegment("s3", 2000, 3000, "三"),
+                    new NarrationSegment("s4", 3000, 4000, "四"));
+            NarrationRenderWorker.Snapshot snapshot =
+                    new NarrationRenderWorker.Snapshot("doc", 1.0, -14, segments);
+
+            assertThrows(
+                    RejectedExecutionException.class,
+                    () -> worker.synthesize(snapshot, tempDir));
+            assertEquals(0, active.get(), "accepted TTS task must finish before synthesize returns");
+            assertTrue(calls.get() <= 1, "queued canceled tasks should not call TTS");
+        } finally {
+            executor.shutdownNow();
         }
     }
 

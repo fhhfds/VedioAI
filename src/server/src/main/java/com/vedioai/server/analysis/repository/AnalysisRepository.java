@@ -210,20 +210,34 @@ public class AnalysisRepository {
                 fenceToken) == 1;
     }
 
+    public boolean isMediaReady(String ownerId, long mediaId) {
+        Integer count = jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*) FROM media
+                WHERE id = ? AND owner_id = ? AND status = 'READY' AND deleted_at IS NULL
+                """,
+                Integer.class,
+                mediaId,
+                ownerId);
+        return count != null && count > 0;
+    }
+
     @Transactional
     public boolean complete(AnalysisJob job, String transcript, String reportJson) {
         return jdbcTemplate.update(
                 """
-                UPDATE analysis_run
-                SET status = 'SUCCEEDED',
-                    stage = 'DONE',
-                    transcript = ?,
-                    report_json = ?,
-                    finished_at = UTC_TIMESTAMP(3),
-                    lease_owner = NULL,
-                    lease_until = NULL,
-                    updated_at = UTC_TIMESTAMP(3)
-                WHERE id = ? AND fence_token = ? AND status = 'RUNNING'
+                UPDATE analysis_run r
+                JOIN media m ON m.id = r.media_id
+                SET r.status = 'SUCCEEDED',
+                    r.stage = 'DONE',
+                    r.transcript = ?,
+                    r.report_json = ?,
+                    r.finished_at = UTC_TIMESTAMP(3),
+                    r.lease_owner = NULL,
+                    r.lease_until = NULL,
+                    r.updated_at = UTC_TIMESTAMP(3)
+                WHERE r.id = ? AND r.fence_token = ? AND r.status = 'RUNNING'
+                  AND m.status = 'READY' AND m.deleted_at IS NULL
                 """,
                 transcript,
                 reportJson,
@@ -250,6 +264,21 @@ public class AnalysisRepository {
                 message,
                 job.id(),
                 job.fenceToken());
+    }
+
+    public boolean release(AnalysisJob job) {
+        return jdbcTemplate.update(
+                """
+                UPDATE analysis_run
+                SET status = 'QUEUED',
+                    stage = 'QUEUED',
+                    lease_owner = NULL,
+                    lease_until = DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 10 SECOND),
+                    updated_at = UTC_TIMESTAMP(3)
+                WHERE id = ? AND fence_token = ? AND status = 'RUNNING'
+                """,
+                job.id(),
+                job.fenceToken()) == 1;
     }
 
     public void updateStage(AnalysisJob job, String stage) {

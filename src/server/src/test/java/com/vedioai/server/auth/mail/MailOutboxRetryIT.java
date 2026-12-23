@@ -1,8 +1,8 @@
 package com.vedioai.server.auth.mail;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.vedioai.server.auth.challenge.ChallengeReceipt;
@@ -83,7 +83,7 @@ class MailOutboxRetryIT {
                 challengeId);
 
         emailPort.fail = true;
-        assertFalse(dispatcher.dispatchOnce());
+        assertThrows(IllegalStateException.class, () -> dispatcher.dispatchOnce());
 
         Map<String, Object> failed = jdbcTemplate.queryForMap(
                 """

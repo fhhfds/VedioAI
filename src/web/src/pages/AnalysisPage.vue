@@ -752,7 +752,13 @@ function handlePlaybackError() {
     void loadPlayback(activePreviewMediaId.value, true)
     return
   }
+  playbackUrl.value = ''
+  pendingSeek = null
   playbackError.value = '视频加载失败'
+}
+
+function onPlaybackStarted() {
+  playbackRetried = false
 }
 
 function onVideoMetadataLoaded() {
@@ -1360,6 +1366,7 @@ function formatBytes(value: number) {
               :src="playbackUrl"
               controls
               playsinline
+              @playing="onPlaybackStarted"
               @loadedmetadata="onVideoMetadataLoaded"
               @error="handlePlaybackError"
             ></video>

@@ -43,6 +43,9 @@ public class MediaQueryController {
             String q,
             @RequestParam(required = false)
             String status,
+            @RequestParam(required = false)
+            @Size(max = 128)
+            String folderId,
             @RequestParam(defaultValue = "1")
             @Min(1)
             @Max(1_000_000)
@@ -59,7 +62,8 @@ public class MediaQueryController {
         response.setHeader("Cache-Control", "no-store");
         CurrentActor actor = currentActorProvider.requireCurrentActor();
         return new ApiResponse<>(
-                mediaQueryService.list(actor.ownerId(), q, status, page, pageSize, sort),
+                mediaQueryService.list(
+                        actor.ownerId(), q, status, folderId, page, pageSize, sort),
                 TraceIdFilter.traceId(request));
     }
 

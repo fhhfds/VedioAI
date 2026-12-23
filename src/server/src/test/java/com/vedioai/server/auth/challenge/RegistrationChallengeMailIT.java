@@ -113,8 +113,12 @@ class RegistrationChallengeMailIT {
 
     private void dispatchOrFail(Long challengeId) throws Exception {
         for (int attempt = 0; attempt < 3; attempt++) {
-            if (dispatcher.dispatchOnce()) {
-                return;
+            try {
+                if (dispatcher.dispatchOnce()) {
+                    return;
+                }
+            } catch (RuntimeException ignored) {
+                // Retry below after resetting the outbox row.
             }
             jdbcTemplate.update(
                     """

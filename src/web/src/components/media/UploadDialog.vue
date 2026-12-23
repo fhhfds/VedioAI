@@ -9,16 +9,23 @@ import {
   fetchJob,
   fetchUploadSession,
   putUploadPart,
+  updateMediaFolder,
   type JobView,
+  type MediaFolder,
   type MediaPolicy,
   type UploadSession,
 } from '@/api/media'
 import { useTasksStore } from '@/stores/tasks'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   open: boolean
   policy: MediaPolicy | null
-}>()
+  folders?: MediaFolder[]
+  defaultFolderId?: string
+}>(), {
+  folders: () => [],
+  defaultFolderId: '',
+})
 
 const emit = defineEmits<{ close: []; uploaded: [] }>()
 
@@ -34,6 +41,7 @@ const progress = ref(0)
 const errorMessage = ref('')
 const job = ref<JobView | null>(null)
 const dragging = ref(false)
+const targetFolderId = ref('')
 
 let paused = false
 let cancelled = false
@@ -63,6 +71,9 @@ function onKeydown(event: KeyboardEvent) {
 
 watch(() => props.open, (open) => {
   if (open) {
+    targetFolderId.value = props.folders.some((folder) => folder.folderId === props.defaultFolderId)
+      ? props.defaultFolderId
+      : ''
     document.addEventListener('keydown', onKeydown)
   } else {
     document.removeEventListener('keydown', onKeydown)
@@ -196,6 +207,19 @@ async function pollJob(jobId: string) {
     const current = await fetchJob(jobId)
     job.value = current
     if (current.status === 'SUCCEEDED') {
+      if (targetFolderId.value) {
+        try {
+          await updateMediaFolder(current.mediaId, targetFolderId.value)
+        } catch (error) {
+          errorMessage.value = error instanceof Error
+            ? `视频已上传，移动到文件夹失败：${error.message}`
+            : '视频已上传，移动到文件夹失败'
+          status.value = 'done'
+          syncTask(errorMessage.value, 'error', 100)
+          emit('uploaded')
+          return
+        }
+      }
       status.value = 'done'
       syncTask('媒体探测完成', 'done', 100)
       emit('uploaded')
@@ -323,6 +347,16 @@ function formatBytes(value: number) {
               :disabled="busy"
               @change="chooseFile"
             >
+          </label>
+
+          <label v-if="folders.length > 0" class="upload-folder-field">
+            <span>保存到</span>
+            <select v-model="targetFolderId" :disabled="busy" aria-label="保存到文件夹">
+              <option value="">未分类</option>
+              <option v-for="folder in folders" :key="folder.folderId" :value="folder.folderId">
+                {{ folder.name }}
+              </option>
+            </select>
           </label>
 
           <div v-if="session" class="upload-progress" aria-live="polite">
@@ -473,6 +507,27 @@ function formatBytes(value: number) {
 .picker-meta {
   color: var(--muted);
   font-size: 12px;
+}
+
+.upload-folder-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+
+.upload-folder-field select {
+  min-width: 0;
+  flex: 0 1 220px;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--inset);
+  color: var(--text);
+  font-size: 12.5px;
 }
 
 .upload-progress {

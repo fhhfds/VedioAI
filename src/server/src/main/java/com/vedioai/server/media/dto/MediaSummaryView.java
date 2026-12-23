@@ -10,5 +10,7 @@ public record MediaSummaryView(
         String status,
         long version,
         String createdAt,
+        String folderId,
+        String folderName,
         List<String> allowedActions) {
 }

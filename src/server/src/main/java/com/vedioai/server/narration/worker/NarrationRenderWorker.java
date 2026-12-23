@@ -11,8 +11,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
@@ -170,47 +173,81 @@ public class NarrationRenderWorker {
 
         Semaphore permits = new Semaphore(parallelism);
         AtomicBoolean cancelled = new AtomicBoolean(false);
+        Object startLock = new Object();
+        List<CompletableFuture<Void>> started = new ArrayList<>(segments.size());
         List<CompletableFuture<Void>> futures = new ArrayList<>(segments.size());
 
-        for (int i = 0; i < segments.size(); i++) {
-            final int index = i;
-            final NarrationSegment segment = segments.get(i);
-            CompletableFuture<Void> future = CompletableFuture.runAsync(() -> {
-                if (cancelled.get()) {
-                    return;
-                }
-                boolean acquired = false;
-                try {
-                    permits.acquire();
-                    acquired = true;
-                    if (cancelled.get()) {
-                        return;
+        try {
+            for (int i = 0; i < segments.size(); i++) {
+                final int index = i;
+                final NarrationSegment segment = segments.get(i);
+                CompletableFuture<Void> future = new CompletableFuture<>();
+                aiIoExecutor.execute(() -> {
+                    synchronized (startLock) {
+                        if (cancelled.get()) {
+                            future.complete(null);
+                            return;
+                        }
+                        started.add(future);
                     }
-                    files[index] = synthesizeOne(segment, index, voice, snapshot.speed(), workDir);
+                    try {
+                        boolean acquired = false;
+                        try {
+                            permits.acquire();
+                            acquired = true;
+                            if (!cancelled.get()) {
+                                files[index] = synthesizeOne(
+                                        segment, index, voice, snapshot.speed(), workDir);
+                            }
+                        } catch (InterruptedException exception) {
+                            Thread.currentThread().interrupt();
+                            cancelled.set(true);
+                            throw new IllegalStateException("TTS 合成被中断", exception);
+                        } catch (RuntimeException exception) {
+                            cancelled.set(true);
+                            throw exception;
+                        } finally {
+                            if (acquired) {
+                                permits.release();
+                            }
+                        }
+                        future.complete(null);
+                    } catch (Throwable throwable) {
+                        future.completeExceptionally(throwable);
+                    }
+                });
+                futures.add(future);
+            }
+            CompletableFuture<Void> all = CompletableFuture.allOf(
+                    futures.toArray(CompletableFuture[]::new));
+            while (!all.isDone()) {
+                try {
+                    all.get(200, TimeUnit.MILLISECONDS);
+                } catch (TimeoutException ignored) {
+                    // Keep polling so shutdown interrupts are observed by join() otherwise ignoring them.
+                } catch (ExecutionException ignored) {
+                    break;
                 } catch (InterruptedException exception) {
                     Thread.currentThread().interrupt();
-                    cancelled.set(true);
                     throw new IllegalStateException("TTS 合成被中断", exception);
-                } catch (RuntimeException exception) {
-                    cancelled.set(true);
-                    throw exception;
-                } finally {
-                    if (acquired) {
-                        permits.release();
-                    }
                 }
-            }, aiIoExecutor);
-            futures.add(future);
-        }
-
-        try {
-            CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).join();
-        } catch (CompletionException exception) {
-            cancelled.set(true);
-            CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new))
-                    .exceptionally(ignored -> null)
-                    .join();
-            Throwable cause = exception.getCause();
+            }
+            all.join();
+        } catch (RuntimeException exception) {
+            List<CompletableFuture<Void>> inFlight;
+            synchronized (startLock) {
+                cancelled.set(true);
+                inFlight = List.copyOf(started);
+            }
+            // Queued tasks that have not started observe cancelled and never touch workDir.
+            if (!inFlight.isEmpty()) {
+                CompletableFuture.allOf(inFlight.toArray(CompletableFuture[]::new))
+                        .exceptionally(ignored -> null)
+                        .join();
+            }
+            Throwable cause = exception instanceof CompletionException && exception.getCause() != null
+                    ? exception.getCause()
+                    : exception;
             if (cause instanceof RuntimeException runtime) {
                 throw runtime;
             }

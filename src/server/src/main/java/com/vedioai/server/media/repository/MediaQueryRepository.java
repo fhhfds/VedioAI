@@ -29,6 +29,8 @@ public class MediaQueryRepository {
             String ownerId,
             String query,
             String status,
+            Long folderDbId,
+            boolean unfiledOnly,
             int page,
             int pageSize,
             String sort) {
@@ -45,6 +47,12 @@ public class MediaQueryRepository {
         if (status != null) {
             where.append(" AND m.status = ?");
             arguments.add(status);
+        }
+        if (unfiledOnly) {
+            where.append(" AND m.folder_id IS NULL");
+        } else if (folderDbId != null) {
+            where.append(" AND m.folder_id = ?");
+            arguments.add(folderDbId);
         }
 
         Long total = jdbcTemplate.queryForObject(
@@ -63,8 +71,10 @@ public class MediaQueryRepository {
         List<MediaSummaryView> items = jdbcTemplate.query(
                 """
                 SELECT m.media_uid, m.display_name, m.size_bytes, m.duration_ms,
-                       m.status, m.version, m.created_at
+                       m.status, m.version, m.created_at,
+                       f.folder_uid, f.name AS folder_name
                 FROM media m
+                LEFT JOIN media_folder f ON f.id = m.folder_id
                 """ + where + orderBy + " LIMIT ? OFFSET ?",
                 (rs, rowNum) -> summary(rs),
                 pageArguments.toArray());
@@ -79,9 +89,10 @@ public class MediaQueryRepository {
                        m.duration_ms, m.container_format, m.video_codec, m.audio_codec,
                        m.width, m.height, m.status, m.version,
                        m.failure_code, m.failure_message, m.created_at,
-                       j.job_uid
+                       j.job_uid, f.folder_uid, f.name AS folder_name
                 FROM media m
                 LEFT JOIN job j ON j.media_id = m.id AND j.job_type = 'MEDIA_INGEST'
+                LEFT JOIN media_folder f ON f.id = m.folder_id
                 WHERE m.media_uid = ?
                   AND m.owner_id = ?
                   AND m.status <> 'DELETED'
@@ -103,6 +114,8 @@ public class MediaQueryRepository {
                 status.name(),
                 rs.getLong("version"),
                 instant(rs.getTimestamp("created_at")),
+                rs.getString("folder_uid"),
+                rs.getString("folder_name"),
                 allowedActions(status));
     }
 
@@ -133,7 +146,9 @@ public class MediaQueryRepository {
                 rs.getString("job_uid"),
                 new DeletionImpactView(
                         status.isDeletable(),
-                        status.isDeletable() ? List.of() : List.of("PROCESSING")));
+                        status.isDeletable() ? List.of() : List.of("PROCESSING")),
+                rs.getString("folder_uid"),
+                rs.getString("folder_name"));
     }
 
     private static List<String> allowedActions(MediaStatus status) {

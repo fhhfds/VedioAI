@@ -6,9 +6,13 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
+
+import jakarta.annotation.PreDestroy;
 
 import io.micrometer.core.instrument.MeterRegistry;
 
@@ -28,11 +32,15 @@ public class ProcessRunner {
     public static final int DEFAULT_STDERR_TAIL_BYTES = 8 * 1024;
     private static final int MAX_STDOUT_BYTES = 512 * 1024;
     private static final Pattern QUERY_SECRET_PATTERN = Pattern.compile("(https?://[^\\s?\"']+)\\?[^\\s\"']+");
+    private static final Pattern SENSITIVE_QUERY_PARAM_PATTERN = Pattern.compile(
+            "(?i)(^|[?&\\s\"'])(X-Amz-[A-Za-z0-9-]+|signature|token|access_token|api_key"
+                    + "|expires|ossaccesskeyid|policy|credential)=[^\\s\"'&]+");
     private static final Logger log = LoggerFactory.getLogger(ProcessRunner.class);
 
     private final Semaphore concurrencyGuard;
     private final MeterRegistry meterRegistry;
     private final int stderrTailBytes;
+    private final Set<Process> activeProcesses = ConcurrentHashMap.newKeySet();
 
     @Autowired
     public ProcessRunner(
@@ -80,12 +88,15 @@ public class ProcessRunner {
         }
         long startedNanos = System.nanoTime();
         String outcome = "error";
+        Process startedProcess = null;
         try {
             ProcessBuilder builder = new ProcessBuilder(command);
             if (!captureStdout) {
                 builder.redirectErrorStream(true);
             }
             Process process = builder.start();
+            startedProcess = process;
+            trackProcess(process);
 
             BoundedTailBuffer tailBuffer = new BoundedTailBuffer(stderrTailBytes);
             ByteArrayOutputStream stdoutBuffer = captureStdout ? new ByteArrayOutputStream() : null;
@@ -106,7 +117,11 @@ public class ProcessRunner {
             try {
                 finished = process.waitFor(Math.max(1, timeout.toMillis()), TimeUnit.MILLISECONDS);
             } catch (InterruptedException exception) {
-                process.destroyForcibly();
+                try {
+                    terminateProcessTree(process);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
                 joinQuietly(stdoutDrainer);
                 joinQuietly(stderrDrainer);
                 Thread.currentThread().interrupt();
@@ -116,8 +131,7 @@ public class ProcessRunner {
             boolean timedOut = !finished;
             int exitCode;
             if (timedOut) {
-                process.destroyForcibly();
-                process.waitFor(5, TimeUnit.SECONDS);
+                terminateProcessTree(process);
                 exitCode = -1;
                 outcome = "timeout";
             } else {
@@ -129,9 +143,14 @@ public class ProcessRunner {
             joinQuietly(stderrDrainer);
 
             long durationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos);
-            String stdout = stdoutBuffer == null
-                    ? ""
-                    : stdoutBuffer.toString(StandardCharsets.UTF_8);
+            String stdout;
+            if (stdoutBuffer == null) {
+                stdout = "";
+            } else {
+                synchronized (stdoutBuffer) {
+                    stdout = stdoutBuffer.toString(StandardCharsets.UTF_8);
+                }
+            }
             String stderrTail = sanitize(tailBuffer.asUtf8String());
 
             if (timedOut) {
@@ -150,16 +169,54 @@ public class ProcessRunner {
                             "outcome", outcome)
                     .record(System.nanoTime() - startedNanos, TimeUnit.NANOSECONDS);
             if (limitConcurrency) {
-                concurrencyGuard.release();
+                if (startedProcess != null && startedProcess.isAlive()) {
+                    startedProcess.onExit().whenComplete(
+                            (ignored, error) -> concurrencyGuard.release());
+                } else {
+                    concurrencyGuard.release();
+                }
             }
         }
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        for (Process process : List.copyOf(activeProcesses)) {
+            destroyProcessTree(process);
+        }
+    }
+
+    private void trackProcess(Process process) {
+        activeProcesses.add(process);
+        process.onExit().whenComplete((ignored, error) -> activeProcesses.remove(process));
+    }
+
+    private static boolean terminateProcessTree(Process process) throws InterruptedException {
+        for (int attempt = 0; attempt < 3 && process.isAlive(); attempt++) {
+            destroyProcessTree(process);
+            if (process.waitFor(1, TimeUnit.SECONDS)) {
+                return true;
+            }
+        }
+        return !process.isAlive();
     }
 
     static String sanitize(String raw) {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
-        return QUERY_SECRET_PATTERN.matcher(raw).replaceAll("$1?<redacted>");
+        String sanitized = QUERY_SECRET_PATTERN.matcher(raw).replaceAll("$1?<redacted>");
+        return SENSITIVE_QUERY_PARAM_PATTERN.matcher(sanitized)
+                .replaceAll("$1$2=<redacted>");
+    }
+
+    private static void destroyProcessTree(Process process) {
+        try {
+            process.toHandle().descendants().forEach(ProcessHandle::destroyForcibly);
+        } catch (RuntimeException ignored) {
+            // Best-effort descendant cleanup; always kill the direct process below.
+        }
+        process.destroyForcibly();
     }
 
     private static String summarize(String text) {
@@ -237,7 +294,7 @@ public class ProcessRunner {
             this.ring = new byte[capacity];
         }
 
-        void write(byte[] data, int offset, int length) {
+        synchronized void write(byte[] data, int offset, int length) {
             if (length <= 0) {
                 return;
             }
@@ -257,7 +314,7 @@ public class ProcessRunner {
             count = Math.min(ring.length, count + length);
         }
 
-        byte[] toByteArray() {
+        synchronized byte[] toByteArray() {
             byte[] result = new byte[count];
             if (count == 0) {
                 return result;

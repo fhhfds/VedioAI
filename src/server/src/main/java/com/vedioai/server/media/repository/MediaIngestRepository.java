@@ -140,7 +140,7 @@ public class MediaIngestRepository {
         MediaIngestJob job = rows.get(0);
         int nextAttempt = job.attemptNo() + 1;
         if (nextAttempt > job.maxAttempts()) {
-            failExhausted(job.id());
+            failExhausted(job);
             return Optional.empty();
         }
 
@@ -439,7 +439,7 @@ public class MediaIngestRepository {
         return rows.stream().findFirst();
     }
 
-    private void failExhausted(long jobId) {
+    private void failExhausted(MediaIngestJob job) {
         jdbcTemplate.update(
                 """
                 UPDATE job
@@ -451,7 +451,31 @@ public class MediaIngestRepository {
                     updated_at = UTC_TIMESTAMP(3)
                 WHERE id = ?
                 """,
-                jobId);
+                job.id());
+        jdbcTemplate.update(
+                """
+                UPDATE media
+                SET status = 'FAILED',
+                    failure_code = 'MAX_ATTEMPTS',
+                    failure_message = '处理重试次数已用尽',
+                    version = version + 1,
+                    updated_at = UTC_TIMESTAMP(3)
+                WHERE id = ? AND status = 'PROBE_PENDING'
+                """,
+                job.mediaId());
+        jdbcTemplate.update(
+                """
+                UPDATE upload_session
+                SET status = 'FAILED',
+                    failure_code = 'MAX_ATTEMPTS',
+                    failure_message = '处理重试次数已用尽',
+                    terminal_at = UTC_TIMESTAMP(3),
+                    version = version + 1,
+                    updated_at = UTC_TIMESTAMP(3)
+                WHERE id = ?
+                """,
+                job.uploadSessionId());
+        markPartsForCleanup(job.uploadSessionId());
     }
 
     private MediaIngestJob job(ResultSet rs) throws SQLException {

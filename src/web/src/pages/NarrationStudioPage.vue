@@ -138,11 +138,15 @@ async function loadMedia() {
 }
 
 let playbackRetried = false
+let playbackResumeSec = 0
+let playbackShouldResume = false
 
 async function loadTicket(mediaId: string, isRetry = false) {
   const seq = ++ticketSequence
   if (!isRetry) {
     playbackRetried = false
+    playbackResumeSec = 0
+    playbackShouldResume = false
     notice.value = ''
     segments.value = []
     activeSegmentId.value = ''
@@ -167,10 +171,18 @@ async function loadTicket(mediaId: string, isRetry = false) {
 function handlePlaybackError() {
   if (!playbackRetried && selectedMediaId.value) {
     playbackRetried = true
+    const video = videoRef.value
+    playbackResumeSec = video && Number.isFinite(video.currentTime) ? video.currentTime : 0
+    playbackShouldResume = Boolean(video && !video.paused)
     void loadTicket(selectedMediaId.value, true)
     return
   }
+  playbackUrl.value = ''
   playbackError.value = '视频加载失败'
+}
+
+function onPlaybackStarted() {
+  playbackRetried = false
 }
 
 watch(selectedMediaId, (id) => {
@@ -616,6 +628,14 @@ function onLoadedMetadata() {
   duration.value = Number.isFinite(videoRef.value.duration)
     ? videoRef.value.duration
     : 0
+  if (playbackResumeSec > 0) {
+    videoRef.value.currentTime = playbackResumeSec
+    playbackResumeSec = 0
+    if (playbackShouldResume) {
+      playbackShouldResume = false
+      void videoRef.value.play()
+    }
+  }
 }
 
 function focusSegment(seg: ScriptSegment) {
@@ -722,6 +742,7 @@ onUnmounted(() => {
             :src="playbackUrl"
             controls
             playsinline
+            @playing="onPlaybackStarted"
             @loadedmetadata="onLoadedMetadata"
             @error="handlePlaybackError"
           ></video>

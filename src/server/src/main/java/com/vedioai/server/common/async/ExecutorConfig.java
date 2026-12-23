@@ -64,7 +64,9 @@ public class ExecutorConfig {
         executor.setQueueCapacity(Math.max(1, queueCapacity));
         executor.setThreadNamePrefix("ffmpeg-exec-");
         executor.setTaskDecorator(mdcTaskDecorator());
-        executor.setWaitForTasksToCompleteOnShutdown(true);
+        // Interrupt long-running workers and drop queued ticks on shutdown so child ffmpeg
+        // processes and DB leases are released instead of outliving the application context.
+        executor.setWaitForTasksToCompleteOnShutdown(false);
         executor.setAwaitTerminationSeconds(30);
         executor.initialize();
         return executor;
@@ -84,7 +86,7 @@ public class ExecutorConfig {
         executor.setQueueCapacity(Math.max(1, queueCapacity));
         executor.setThreadNamePrefix("ai-io-exec-");
         executor.setTaskDecorator(mdcTaskDecorator());
-        executor.setWaitForTasksToCompleteOnShutdown(true);
+        executor.setWaitForTasksToCompleteOnShutdown(false);
         executor.setAwaitTerminationSeconds(30);
         executor.initialize();
         return executor;

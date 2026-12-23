@@ -24,9 +24,12 @@ public class MediaTranscriptRepository {
     public Optional<MediaTranscript> findReady(String ownerId, long mediaId) {
         List<TranscriptHeader> headers = jdbcTemplate.query(
                 """
-                SELECT media_id, owner_id, asr_model, language, status, full_text, duration_ms
-                FROM media_transcript
-                WHERE owner_id = ? AND media_id = ? AND status = 'READY'
+                SELECT t.media_id, t.owner_id, t.asr_model, t.language, t.status,
+                       t.full_text, t.duration_ms
+                FROM media_transcript t
+                JOIN media m ON m.id = t.media_id
+                WHERE t.owner_id = ? AND t.media_id = ? AND t.status = 'READY'
+                  AND m.status <> 'DELETED'
                 """,
                 (rs, rowNum) -> header(rs),
                 ownerId,
@@ -40,10 +43,12 @@ public class MediaTranscriptRepository {
     public Optional<String> findReadyText(String ownerId, long mediaId) {
         List<String> rows = jdbcTemplate.query(
                 """
-                SELECT full_text
-                FROM media_transcript
-                WHERE owner_id = ? AND media_id = ? AND status = 'READY'
-                  AND full_text IS NOT NULL AND full_text <> ''
+                SELECT t.full_text
+                FROM media_transcript t
+                JOIN media m ON m.id = t.media_id
+                WHERE t.owner_id = ? AND t.media_id = ? AND t.status = 'READY'
+                  AND t.full_text IS NOT NULL AND t.full_text <> ''
+                  AND m.status <> 'DELETED'
                 """,
                 (rs, rowNum) -> rs.getString("full_text"),
                 ownerId,
@@ -67,26 +72,40 @@ public class MediaTranscriptRepository {
                 mediaId);
     }
 
+    /**
+     * Atomically claims the media transcript for ASR execution and returns its fencing token.
+     * Empty means another worker holds an active claim or the media is not READY.
+     */
     @Transactional
-    public boolean tryClaimRunning(
+    public Optional<Long> tryClaimRunning(
             long mediaId,
             String ownerId,
             String asrModel,
             Long durationMs) {
 
+        List<String> statuses = jdbcTemplate.query(
+                "SELECT status FROM media WHERE id = ? AND owner_id = ? FOR SHARE",
+                (rs, rowNum) -> rs.getString("status"),
+                mediaId,
+                ownerId);
+        if (statuses.isEmpty() || !"READY".equals(statuses.get(0))) {
+            return Optional.empty();
+        }
+
         int inserted = jdbcTemplate.update(
                 """
                 INSERT IGNORE INTO media_transcript
-                    (media_id, owner_id, asr_model, status, duration_ms)
-                VALUES (?, ?, ?, 'RUNNING', ?)
+                    (media_id, owner_id, asr_model, status, duration_ms, claim_fence_token)
+                VALUES (?, ?, ?, 'RUNNING', ?, 1)
                 """,
                 mediaId,
                 ownerId,
                 asrModel,
                 durationMs);
         if (inserted == 1) {
-            return true;
+            return Optional.of(1L);
         }
+
         int reclaimed = jdbcTemplate.update(
                 """
                 UPDATE media_transcript
@@ -94,30 +113,59 @@ public class MediaTranscriptRepository {
                     asr_model = ?,
                     duration_ms = COALESCE(?, duration_ms),
                     failure_message = NULL,
+                    claim_fence_token = claim_fence_token + 1,
                     updated_at = UTC_TIMESTAMP(3)
                 WHERE media_id = ? AND owner_id = ?
                   AND (status IN ('PENDING', 'FAILED')
                        OR (status = 'RUNNING'
-                           AND updated_at < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 15 MINUTE))
-                       OR (status = 'READY' AND asr_model <> ?))
+                           AND updated_at < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 15 MINUTE)))
                 """,
                 asrModel,
                 durationMs,
                 mediaId,
+                ownerId);
+        if (reclaimed != 1) {
+            return Optional.empty();
+        }
+        List<Long> tokens = jdbcTemplate.query(
+                "SELECT claim_fence_token FROM media_transcript WHERE media_id = ?",
+                (rs, rowNum) -> rs.getLong("claim_fence_token"),
+                mediaId);
+        return tokens.stream().findFirst();
+    }
+
+    public boolean renewClaim(String ownerId, long mediaId, long fenceToken) {
+        return jdbcTemplate.update(
+                """
+                UPDATE media_transcript
+                SET updated_at = UTC_TIMESTAMP(3)
+                WHERE media_id = ? AND owner_id = ? AND status = 'RUNNING'
+                  AND claim_fence_token = ?
+                """,
+                mediaId,
                 ownerId,
-                asrModel);
-        return reclaimed == 1;
+                fenceToken) == 1;
     }
 
     @Transactional
-    public void saveReady(
+    public boolean saveReady(
             long mediaId,
             String ownerId,
             String asrModel,
             String language,
             String fullText,
             Long durationMs,
-            List<TranscriptSegment> segments) {
+            List<TranscriptSegment> segments,
+            long fenceToken) {
+
+        List<String> statuses = jdbcTemplate.query(
+                "SELECT status FROM media WHERE id = ? AND owner_id = ? FOR SHARE",
+                (rs, rowNum) -> rs.getString("status"),
+                mediaId,
+                ownerId);
+        if (statuses.isEmpty() || "DELETED".equals(statuses.get(0))) {
+            return false;
+        }
 
         List<TranscriptSegment> safeSegments = segments == null ? List.of() : segments;
         int updated = jdbcTemplate.update(
@@ -131,38 +179,19 @@ public class MediaTranscriptRepository {
                     duration_ms = COALESCE(?, duration_ms),
                     failure_message = NULL,
                     updated_at = UTC_TIMESTAMP(3)
-                WHERE media_id = ?
+                WHERE media_id = ? AND owner_id = ? AND status = 'RUNNING'
+                  AND claim_fence_token = ?
                 """,
                 asrModel,
                 language,
                 fullText,
                 safeSegments.size(),
                 durationMs,
-                mediaId);
-        if (updated == 0) {
-            jdbcTemplate.update(
-                    """
-                    INSERT INTO media_transcript
-                        (media_id, owner_id, asr_model, language, status,
-                         full_text, segment_count, duration_ms)
-                    VALUES (?, ?, ?, ?, 'READY', ?, ?, ?)
-                    ON DUPLICATE KEY UPDATE
-                        asr_model = VALUES(asr_model),
-                        language = VALUES(language),
-                        status = 'READY',
-                        full_text = VALUES(full_text),
-                        segment_count = VALUES(segment_count),
-                        duration_ms = COALESCE(VALUES(duration_ms), duration_ms),
-                        failure_message = NULL,
-                        updated_at = UTC_TIMESTAMP(3)
-                    """,
-                    mediaId,
-                    ownerId,
-                    asrModel,
-                    language,
-                    fullText,
-                    safeSegments.size(),
-                    durationMs);
+                mediaId,
+                ownerId,
+                fenceToken);
+        if (updated != 1) {
+            return false;
         }
 
         jdbcTemplate.update("DELETE FROM media_transcript_segment WHERE media_id = ?", mediaId);
@@ -183,30 +212,88 @@ public class MediaTranscriptRepository {
                             })
                             .toList());
         }
+        return true;
     }
 
-    public void markFailed(long mediaId, String failureMessage) {
+    public boolean markFailed(
+            long mediaId,
+            String ownerId,
+            long fenceToken,
+            String failureMessage) {
+
         String safeMessage = failureMessage == null
                 ? null
                 : (failureMessage.length() > 500
                         ? failureMessage.substring(0, 500)
                         : failureMessage);
-        jdbcTemplate.update(
+        return jdbcTemplate.update(
                 """
                 UPDATE media_transcript
                 SET status = 'FAILED',
                     failure_message = ?,
                     updated_at = UTC_TIMESTAMP(3)
-                WHERE media_id = ? AND status = 'RUNNING'
+                WHERE media_id = ? AND owner_id = ? AND status = 'RUNNING'
+                  AND claim_fence_token = ?
                 """,
                 safeMessage,
-                mediaId);
+                mediaId,
+                ownerId,
+                fenceToken) == 1;
     }
 
-    public void releaseEmptyClaim(long mediaId) {
-        jdbcTemplate.update(
-                "DELETE FROM media_transcript WHERE media_id = ? AND status = 'RUNNING'",
-                mediaId);
+    @Transactional
+    public boolean releaseEmptyClaim(long mediaId, String ownerId, long fenceToken) {
+        List<Long> ids = jdbcTemplate.query(
+                """
+                SELECT id FROM media_transcript
+                WHERE media_id = ? AND owner_id = ? AND status = 'RUNNING'
+                  AND claim_fence_token = ?
+                FOR UPDATE
+                """,
+                (rs, rowNum) -> rs.getLong("id"),
+                mediaId,
+                ownerId,
+                fenceToken);
+        if (ids.isEmpty()) {
+            return false;
+        }
+        jdbcTemplate.update("DELETE FROM media_transcript_segment WHERE media_id = ?", mediaId);
+        jdbcTemplate.update("DELETE FROM media_transcript WHERE id = ?", ids.get(0));
+        return true;
+    }
+
+    public boolean isMediaReady(String ownerId, long mediaId) {
+        Integer count = jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*) FROM media
+                WHERE id = ? AND owner_id = ? AND status = 'READY'
+                """,
+                Integer.class,
+                mediaId,
+                ownerId);
+        return count != null && count > 0;
+    }
+
+    public boolean isClaimActive(String ownerId, long mediaId) {
+        Integer count = jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*)
+                FROM media_transcript t
+                JOIN media m ON m.id = t.media_id
+                WHERE t.media_id = ? AND t.owner_id = ? AND t.status = 'RUNNING'
+                  AND t.updated_at >= DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 15 MINUTE)
+                  AND m.status <> 'DELETED'
+                """,
+                Integer.class,
+                mediaId,
+                ownerId);
+        return count != null && count > 0;
+    }
+
+    @Transactional
+    public void deleteForMedia(long mediaId) {
+        jdbcTemplate.update("DELETE FROM media_transcript_segment WHERE media_id = ?", mediaId);
+        jdbcTemplate.update("DELETE FROM media_transcript WHERE media_id = ?", mediaId);
     }
 
     private MediaTranscript attachSegments(TranscriptHeader header) {

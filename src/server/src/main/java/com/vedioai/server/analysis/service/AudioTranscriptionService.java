@@ -108,13 +108,11 @@ public class AudioTranscriptionService implements AsrTranscriptionPort {
     }
 
     private TranscriptPayload request(Path audio, Long durationMs) throws IOException {
-        // shortcut: ASR request is buffered in memory; stream it if long audio becomes common.
-        byte[] audioBytes = Files.readAllBytes(audio);
-        HttpResponse<String> response = sendAsrRequest(audioBytes, true);
+        HttpResponse<String> response = sendAsrRequest(audio, true);
         if (response.statusCode() == 400 || response.statusCode() == 422) {
             log.info("asr_verbose_json_rejected status={} falling_back_to_plain_json",
                     response.statusCode());
-            response = sendAsrRequest(audioBytes, false);
+            response = sendAsrRequest(audio, false);
         }
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             throw new AnalysisProviderException("ASR 服务返回 HTTP " + response.statusCode());
@@ -122,27 +120,30 @@ public class AudioTranscriptionService implements AsrTranscriptionPort {
         return parseTranscriptJson(response.body(), durationMs, objectMapper);
     }
 
-    private HttpResponse<String> sendAsrRequest(byte[] audioBytes, boolean requestVerboseSegments)
+    private HttpResponse<String> sendAsrRequest(Path audio, boolean requestVerboseSegments)
             throws IOException {
 
         String boundary = "----VedioAI" + UUID.randomUUID();
-        ByteArrayOutputStream body = new ByteArrayOutputStream();
-        writeField(body, boundary, "model", properties.getAsrModel());
+        ByteArrayOutputStream prefix = new ByteArrayOutputStream();
+        writeField(prefix, boundary, "model", properties.getAsrModel());
         if (requestVerboseSegments) {
-            writeField(body, boundary, "response_format", "verbose_json");
-            writeField(body, boundary, "timestamp_granularities[]", "segment");
+            writeField(prefix, boundary, "response_format", "verbose_json");
+            writeField(prefix, boundary, "timestamp_granularities[]", "segment");
         }
-        write(body, "--" + boundary + "\r\n");
-        write(body, "Content-Disposition: form-data; name=\"file\"; filename=\"audio.mp3\"\r\n");
-        write(body, "Content-Type: audio/mpeg\r\n\r\n");
-        body.write(audioBytes);
-        write(body, "\r\n--" + boundary + "--\r\n");
+        write(prefix, "--" + boundary + "\r\n");
+        write(prefix, "Content-Disposition: form-data; name=\"file\"; filename=\"audio.mp3\"\r\n");
+        write(prefix, "Content-Type: audio/mpeg\r\n\r\n");
+        byte[] suffix = ("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8);
 
+        HttpRequest.BodyPublisher body = HttpRequest.BodyPublishers.concat(
+                HttpRequest.BodyPublishers.ofByteArray(prefix.toByteArray()),
+                HttpRequest.BodyPublishers.ofFile(audio),
+                HttpRequest.BodyPublishers.ofByteArray(suffix));
         HttpRequest request = HttpRequest.newBuilder(URI.create(properties.getAsrUrl()))
                 .timeout(properties.getTimeout().multipliedBy(3))
                 .header("Authorization", "Bearer " + properties.getApiKey())
                 .header("Content-Type", "multipart/form-data; boundary=" + boundary)
-                .POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray()))
+                .POST(body)
                 .build();
         try {
             return httpClient.send("asr", request, HttpResponse.BodyHandlers.ofString());

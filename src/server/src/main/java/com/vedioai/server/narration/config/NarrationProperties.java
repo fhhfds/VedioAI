@@ -1,8 +1,11 @@
 package com.vedioai.server.narration.config;
 
+import java.time.Duration;
+
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
@@ -22,6 +25,12 @@ public class NarrationProperties {
     @Min(1)
     @Max(16)
     private int ttsParallelism = 4;
+
+    @NotNull
+    private Duration ttsCacheTtl = Duration.ofDays(30);
+
+    @Min(1)
+    private int ttsCacheMaxEntries = 5000;
 
     @NotBlank
     private String ttsUrl = "https://api.siliconflow.cn/v1/audio/speech";
@@ -63,6 +72,22 @@ public class NarrationProperties {
 
     public void setTtsParallelism(int ttsParallelism) {
         this.ttsParallelism = ttsParallelism;
+    }
+
+    public Duration getTtsCacheTtl() {
+        return ttsCacheTtl;
+    }
+
+    public void setTtsCacheTtl(Duration ttsCacheTtl) {
+        this.ttsCacheTtl = ttsCacheTtl;
+    }
+
+    public int getTtsCacheMaxEntries() {
+        return ttsCacheMaxEntries;
+    }
+
+    public void setTtsCacheMaxEntries(int ttsCacheMaxEntries) {
+        this.ttsCacheMaxEntries = ttsCacheMaxEntries;
     }
 
     public String getTtsUrl() {

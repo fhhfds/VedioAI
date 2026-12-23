@@ -6,6 +6,7 @@ import java.util.List;
 import com.vedioai.server.media.exception.MediaApiException;
 import com.vedioai.server.media.repository.MediaDeleteRepository;
 import com.vedioai.server.media.repository.MediaDeleteRepository.LockedMedia;
+import com.vedioai.server.media.repository.MediaTranscriptRepository;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -15,9 +16,14 @@ import org.springframework.transaction.annotation.Transactional;
 public class MediaDeleteService {
 
     private final MediaDeleteRepository deleteRepository;
+    private final MediaTranscriptRepository transcriptRepository;
 
-    public MediaDeleteService(MediaDeleteRepository deleteRepository) {
+    public MediaDeleteService(
+            MediaDeleteRepository deleteRepository,
+            MediaTranscriptRepository transcriptRepository) {
+
         this.deleteRepository = deleteRepository;
+        this.transcriptRepository = transcriptRepository;
     }
 
     @Transactional
@@ -55,6 +61,7 @@ public class MediaDeleteService {
             throw new MediaApiException(
                     HttpStatus.CONFLICT, "VERSION_CONFLICT", "素材版本已变化");
         }
+        transcriptRepository.deleteForMedia(media.id());
         if (media.fileAssetId() != null) {
             deleteRepository.markAssetForCleanup(media.fileAssetId());
         }

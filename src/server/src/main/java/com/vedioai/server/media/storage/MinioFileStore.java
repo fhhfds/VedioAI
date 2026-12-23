@@ -9,9 +9,10 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.Enumeration;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -45,6 +46,7 @@ public class MinioFileStore implements FileStore {
 
     public static final long MIN_COMPOSE_PART_BYTES = 5L * 1024 * 1024;
     private static final String STORAGE_PROFILE = "minio";
+    private static final String VIDEO_CONTENT_TYPE = "video/mp4";
     private static final int MAX_PRESIGNED_EXPIRY_SECONDS = 7 * 24 * 3600;
     private static final Logger log = LoggerFactory.getLogger(MinioFileStore.class);
 
@@ -166,6 +168,7 @@ public class MinioFileStore implements FileStore {
                     .bucket(bucket)
                     .object(objectKey)
                     .sources(sources)
+                    .headers(Map.of("Content-Type", VIDEO_CONTENT_TYPE))
                     .build());
             long actualSize = statSize(objectKey);
             if (actualSize != expectedBytes) {
@@ -191,14 +194,23 @@ public class MinioFileStore implements FileStore {
             long expectedBytes) throws IOException {
 
         MessageDigest digest = sha256();
-        List<InputStream> streams = partKeys.stream()
-                .map(this::open)
-                .toList();
+        Enumeration<InputStream> streams = new Enumeration<>() {
+            private int index;
 
-        try (SequenceInputStream sequence = new SequenceInputStream(
-                Collections.enumeration(streams));
+            @Override
+            public boolean hasMoreElements() {
+                return index < partKeys.size();
+            }
+
+            @Override
+            public InputStream nextElement() {
+                return open(partKeys.get(index++));
+            }
+        };
+
+        try (SequenceInputStream sequence = new SequenceInputStream(streams);
              DigestInputStream digestInput = new DigestInputStream(sequence, digest)) {
-            put(objectKey, digestInput, expectedBytes);
+            put(objectKey, digestInput, expectedBytes, VIDEO_CONTENT_TYPE);
             long actualSize = statSize(objectKey);
             if (actualSize != expectedBytes) {
                 delete(objectKey);
@@ -296,6 +308,7 @@ public class MinioFileStore implements FileStore {
                             .bucket(bucket)
                             .object(objectKey)
                             .expiry(boundedSeconds, TimeUnit.SECONDS)
+                            .extraQueryParams(Map.of("response-content-type", VIDEO_CONTENT_TYPE))
                             .build());
             return Optional.of(url);
         } catch (Exception exception) {

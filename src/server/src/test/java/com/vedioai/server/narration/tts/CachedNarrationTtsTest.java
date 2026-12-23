@@ -53,8 +53,7 @@ class CachedNarrationTtsTest {
             String hash = invocation.getArgument(0);
             String objectKey = invocation.getArgument(4);
             long size = invocation.getArgument(5);
-            inMemory.putIfAbsent(hash, new TtsCacheEntry(hash, objectKey, size, 0));
-            return null;
+            return inMemory.putIfAbsent(hash, new TtsCacheEntry(hash, objectKey, size, 0)) == null;
         }).when(repo).insertIgnore(
                 anyString(), anyString(), anyString(), anyDouble(), anyString(), anyLong(), any());
 
@@ -124,7 +123,48 @@ class CachedNarrationTtsTest {
 
         assertEquals(1, delegateCalls.get());
         assertArrayEquals(regenerated, Files.readAllBytes(output));
-        verify(repo).deleteByHash(hash);
+        verify(repo).deleteByHashAndObjectKey(hash, "cache/tts/missing.mp3");
+        assertEquals(1.0, registry.counter("vedioai.tts.cache", "result", "miss").count());
+    }
+
+    @Test
+    void evictsTruncatedCacheObjectAndRegenerates() throws Exception {
+        MediaProperties mediaProperties = new MediaProperties();
+        mediaProperties.setStorageRoot(tempDir.resolve("store-truncated").toString());
+        LocalFileStore fileStore = new LocalFileStore(mediaProperties);
+
+        NarrationProperties narrationProperties = new NarrationProperties();
+        TtsCacheRepository repo = mock(TtsCacheRepository.class);
+        String hash = CachedNarrationTts.computeContentHash(
+                narrationProperties.getTtsModel(), "alex", 1.0, "截断缓存");
+        String objectKey = "cache/tts/" + hash + ".mp3";
+        try (var input = new java.io.ByteArrayInputStream("SHORT".getBytes(StandardCharsets.UTF_8))) {
+            fileStore.storeExport(objectKey, input, 5, "audio/mpeg");
+        }
+        when(repo.findByHash(hash)).thenReturn(Optional.of(
+                new TtsCacheEntry(hash, objectKey, 128, 1)));
+
+        byte[] regenerated = "REGENERATED-AUDIO".getBytes(StandardCharsets.UTF_8);
+        AtomicInteger delegateCalls = new AtomicInteger();
+        NarrationTts delegate = (text, voiceId, speed, output) -> {
+            delegateCalls.incrementAndGet();
+            try {
+                Files.write(output, regenerated);
+            } catch (IOException exception) {
+                throw new IllegalStateException(exception);
+            }
+        };
+
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        CachedNarrationTts cachedTts = new CachedNarrationTts(
+                delegate, repo, fileStore, narrationProperties, registry);
+
+        Path output = tempDir.resolve("truncated-healed.mp3");
+        cachedTts.synthesize("截断缓存", "alex", 1.0, output);
+
+        assertEquals(1, delegateCalls.get());
+        assertArrayEquals(regenerated, Files.readAllBytes(output));
+        verify(repo).deleteByHashAndObjectKey(hash, objectKey);
         assertEquals(1.0, registry.counter("vedioai.tts.cache", "result", "miss").count());
     }
 }

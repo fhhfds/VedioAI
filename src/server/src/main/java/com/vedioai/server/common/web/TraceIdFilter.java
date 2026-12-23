@@ -30,10 +30,17 @@ public class TraceIdFilter extends OncePerRequestFilter {
             HttpServletResponse response,
             FilterChain filterChain) throws ServletException, IOException {
 
-        String candidate = request.getHeader(HEADER_NAME);
-        String traceId = candidate != null && VALID_TRACE_ID.matcher(candidate).matches()
-                ? candidate
-                : UUID.randomUUID().toString();
+        Object existing = request.getAttribute(ATTRIBUTE);
+        String traceId;
+        if (existing instanceof String existingTraceId
+                && VALID_TRACE_ID.matcher(existingTraceId).matches()) {
+            traceId = existingTraceId;
+        } else {
+            String candidate = request.getHeader(HEADER_NAME);
+            traceId = candidate != null && VALID_TRACE_ID.matcher(candidate).matches()
+                    ? candidate
+                    : UUID.randomUUID().toString();
+        }
 
         request.setAttribute(ATTRIBUTE, traceId);
         response.setHeader(HEADER_NAME, traceId);
@@ -49,6 +56,16 @@ public class TraceIdFilter extends OncePerRequestFilter {
                 MDC.remove(MDC_KEY);
             }
         }
+    }
+
+    @Override
+    protected boolean shouldNotFilterAsyncDispatch() {
+        return false;
+    }
+
+    @Override
+    protected boolean shouldNotFilterErrorDispatch() {
+        return false;
     }
 
     public static String traceId(HttpServletRequest request) {

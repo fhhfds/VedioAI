@@ -11,6 +11,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.UUID;
 
 import com.vedioai.server.media.storage.FileStore;
 import com.vedioai.server.narration.config.NarrationProperties;
@@ -104,22 +105,34 @@ public class CachedNarrationTts implements NarrationTts {
 
     private boolean copyFromCache(TtsCacheEntry entry, Path output) {
         if (entry.sizeBytes() <= 0) {
+            evictQuietly(entry);
             return false;
         }
+        boolean copiedFully = false;
         try (InputStream input = fileStore.openRange(entry.objectKey(), 0, entry.sizeBytes())) {
             long copied = Files.copy(input, output, StandardCopyOption.REPLACE_EXISTING);
-            if (copied > 0) {
-                return true;
-            }
+            copiedFully = copied == entry.sizeBytes();
         } catch (IOException | RuntimeException exception) {
             log.warn("tts_cache_object_missing key={} objectKey={} evicting_entry",
                     entry.contentSha256(), entry.objectKey());
-            evictQuietly(entry.contentSha256());
         }
+        if (copiedFully) {
+            return true;
+        }
+        try {
+            Files.deleteIfExists(output);
+        } catch (IOException ignored) {
+            // Best-effort cleanup of a partial cache copy.
+        }
+        log.warn("tts_cache_copy_incomplete key={} expected={} evicting_entry",
+                entry.contentSha256(), entry.sizeBytes());
+        evictQuietly(entry);
         return false;
     }
 
     private void storeInCacheQuietly(String key, String voiceId, double speed, Path output) {
+        String objectKey = "cache/tts/" + key + "-"
+                + UUID.randomUUID().toString().replace("-", "") + ".mp3";
         try {
             if (!Files.isRegularFile(output)) {
                 return;
@@ -128,11 +141,11 @@ public class CachedNarrationTts implements NarrationTts {
             if (size <= 0) {
                 return;
             }
-            String objectKey = "cache/tts/" + key + ".mp3";
             try (InputStream input = Files.newInputStream(output)) {
                 fileStore.storeExport(objectKey, input, size, "audio/mpeg");
             }
-            cacheRepository.insertIgnore(
+            // Unique object keys stop concurrent same-hash writers from overwriting each other.
+            boolean inserted = cacheRepository.insertIgnore(
                     key,
                     properties.getTtsModel(),
                     voiceId,
@@ -140,7 +153,11 @@ public class CachedNarrationTts implements NarrationTts {
                     objectKey,
                     size,
                     null);
+            if (!inserted) {
+                fileStore.delete(objectKey);
+            }
         } catch (IOException | RuntimeException exception) {
+            fileStore.delete(objectKey);
             log.warn("tts_cache_store_failed key={} type={}",
                     key, exception.getClass().getSimpleName());
         }
@@ -154,11 +171,16 @@ public class CachedNarrationTts implements NarrationTts {
         }
     }
 
-    private void evictQuietly(String key) {
+    private void evictQuietly(TtsCacheEntry entry) {
         try {
-            cacheRepository.deleteByHash(key);
+            if (!fileStore.delete(entry.objectKey())) {
+                log.warn("tts_cache_object_delete_failed key={} objectKey={}",
+                        entry.contentSha256(), entry.objectKey());
+                return;
+            }
+            cacheRepository.deleteByHashAndObjectKey(entry.contentSha256(), entry.objectKey());
         } catch (RuntimeException exception) {
-            log.debug("tts_cache_evict_failed key={}", key);
+            log.debug("tts_cache_evict_failed key={}", entry.contentSha256());
         }
     }
 }

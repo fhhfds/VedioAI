@@ -35,7 +35,28 @@ export interface MediaSummary {
   status: MediaStatus
   version: number
   createdAt: string
+  folderId: string | null
+  folderName: string | null
   allowedActions: string[]
+}
+
+export interface MediaFolder {
+  folderId: string
+  name: string
+  mediaCount: number
+  createdAt: string
+}
+
+export interface MediaFolderList {
+  items: MediaFolder[]
+  unfiledCount: number
+  totalCount: number
+}
+
+export interface MediaFolderAssignment {
+  mediaId: string
+  folderId: string | null
+  folderName: string | null
 }
 
 export interface MediaDetail extends MediaSummary {
@@ -114,6 +135,7 @@ export function fetchMediaPolicy(): Promise<MediaPolicy> {
 export function fetchMediaList(input: {
   q?: string
   status?: MediaStatus
+  folderId?: string
   page: number
   pageSize: number
   sort: MediaSort
@@ -125,7 +147,61 @@ export function fetchMediaList(input: {
   })
   if (input.q) query.set('q', input.q)
   if (input.status) query.set('status', input.status)
+  if (input.folderId) query.set('folderId', input.folderId)
   return apiRequest<MediaPage>(`/api/media?${query.toString()}`)
+}
+
+export function fetchMediaFolders(): Promise<MediaFolderList> {
+  return apiRequest<MediaFolderList>('/api/media/folders')
+}
+
+export async function createMediaFolder(name: string): Promise<MediaFolder> {
+  const csrf = await fetchCsrf()
+  return apiRequest<MediaFolder>('/api/media/folders', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      [csrf.headerName]: csrf.token,
+    },
+    body: JSON.stringify({ name }),
+  })
+}
+
+export async function renameMediaFolder(folderId: string, name: string): Promise<MediaFolder> {
+  const csrf = await fetchCsrf()
+  return apiRequest<MediaFolder>(`/api/media/folders/${encodeURIComponent(folderId)}`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      [csrf.headerName]: csrf.token,
+    },
+    body: JSON.stringify({ name }),
+  })
+}
+
+export async function deleteMediaFolder(folderId: string): Promise<void> {
+  const csrf = await fetchCsrf()
+  await apiRequest<void>(`/api/media/folders/${encodeURIComponent(folderId)}`, {
+    method: 'DELETE',
+    headers: {
+      [csrf.headerName]: csrf.token,
+    },
+  })
+}
+
+export async function updateMediaFolder(
+  mediaId: string,
+  folderId: string | null,
+): Promise<MediaFolderAssignment> {
+  const csrf = await fetchCsrf()
+  return apiRequest<MediaFolderAssignment>(`/api/media/${encodeURIComponent(mediaId)}/folder`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      [csrf.headerName]: csrf.token,
+    },
+    body: JSON.stringify({ folderId }),
+  })
 }
 
 export function fetchMediaDetail(mediaId: string): Promise<MediaDetail> {

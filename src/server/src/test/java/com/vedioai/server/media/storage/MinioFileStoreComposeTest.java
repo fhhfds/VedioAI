@@ -76,6 +76,9 @@ class MinioFileStoreComposeTest {
         ArgumentCaptor<ComposeObjectArgs> composeCaptor = ArgumentCaptor.forClass(ComposeObjectArgs.class);
         verify(client).composeObject(composeCaptor.capture());
         assertEquals(2, composeCaptor.getValue().sources().size());
+        assertEquals(
+                "video/mp4",
+                composeCaptor.getValue().headers().get("Content-Type").iterator().next());
         verify(client, never()).getObject(any(GetObjectArgs.class));
         verify(client, never()).putObject(any(PutObjectArgs.class));
     }
@@ -146,5 +149,8 @@ class MinioFileStoreComposeTest {
                 ArgumentCaptor.forClass(GetPresignedObjectUrlArgs.class);
         verify(client).getPresignedObjectUrl(captor.capture());
         assertEquals(180, captor.getValue().expiry());
+        assertEquals(
+                "video/mp4",
+                captor.getValue().extraQueryParams().get("response-content-type").iterator().next());
     }
 }

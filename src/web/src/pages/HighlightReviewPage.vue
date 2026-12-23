@@ -152,11 +152,15 @@ async function loadMedia() {
 }
 
 let playbackRetried = false
+let playbackResumeSec = 0
+let playbackShouldResume = false
 
 async function loadTicket(mediaId: string, isRetry = false) {
   const seq = ++ticketSequence
   if (!isRetry) {
     playbackRetried = false
+    playbackResumeSec = 0
+    playbackShouldResume = false
     playing.value = false
     currentTime.value = 0
     duration.value = 0
@@ -181,10 +185,20 @@ async function loadTicket(mediaId: string, isRetry = false) {
 function handlePlaybackError() {
   if (!playbackRetried && selectedMediaId.value) {
     playbackRetried = true
+    const video = videoRef.value
+    playbackResumeSec = video && Number.isFinite(video.currentTime) ? video.currentTime : 0
+    playbackShouldResume = Boolean(video && !video.paused)
     void loadTicket(selectedMediaId.value, true)
     return
   }
+  playbackUrl.value = ''
+  playing.value = false
   playbackError.value = '视频加载失败'
+}
+
+function onPlaybackStarted() {
+  playbackRetried = false
+  playing.value = true
 }
 
 watch(selectedMediaId, (id) => {
@@ -564,6 +578,15 @@ function onTimeUpdate() {
 function onLoadedMetadata() {
   if (!videoRef.value) return
   duration.value = Number.isFinite(videoRef.value.duration) ? videoRef.value.duration : 0
+  if (playbackResumeSec > 0) {
+    const resumeAt = playbackResumeSec
+    playbackResumeSec = 0
+    seekTo(resumeAt)
+    if (playbackShouldResume) {
+      playbackShouldResume = false
+      void videoRef.value.play()
+    }
+  }
 }
 
 function togglePlay() {
@@ -755,7 +778,7 @@ onUnmounted(() => {
               playsinline
               @timeupdate="onTimeUpdate"
               @loadedmetadata="onLoadedMetadata"
-              @play="playing = true"
+              @playing="onPlaybackStarted"
               @pause="playing = false"
               @ended="playing = false"
               @error="handlePlaybackError"

@@ -25,6 +25,7 @@ import com.vedioai.server.common.async.ExecutorConfig;
 import com.vedioai.server.media.domain.MediaTranscript;
 import com.vedioai.server.media.domain.TranscriptSegment;
 import com.vedioai.server.media.repository.MediaTranscriptRepository;
+import com.vedioai.server.media.service.MediaDeleteService;
 import com.vedioai.server.media.service.MediaTranscriptService;
 import com.vedioai.server.narration.repository.TtsCacheRepository;
 import com.vedioai.server.narration.repository.TtsCacheRepository.TtsCacheEntry;
@@ -66,6 +67,9 @@ class Phase1InfraIT extends IdentityIntegrationTestBase {
     private MediaTranscriptService transcriptService;
 
     @Autowired
+    private MediaDeleteService mediaDeleteService;
+
+    @Autowired
     private TtsCacheRepository ttsCacheRepository;
 
     @Autowired
@@ -93,18 +97,21 @@ class Phase1InfraIT extends IdentityIntegrationTestBase {
         RegisteredUser owner = registerUser("字幕复用用户");
         long mediaId = insertReadyMedia(owner.userId());
 
-        assertTrue(transcriptRepository.tryClaimRunning(mediaId, owner.userId(), "test-asr", 12_000L));
+        Optional<Long> token = transcriptRepository.tryClaimRunning(
+                mediaId, owner.userId(), "test-asr", 12_000L);
+        assertTrue(token.isPresent());
         List<TranscriptSegment> segments = List.of(
                 new TranscriptSegment(0, 0L, 4500L, "高等数学极限定义"),
                 new TranscriptSegment(1, 4500L, 12000L, "洛必达法则适用条件"));
-        transcriptRepository.saveReady(
+        assertTrue(transcriptRepository.saveReady(
                 mediaId,
                 owner.userId(),
                 "test-asr",
                 "zh",
                 "高等数学极限定义\n洛必达法则适用条件",
                 12_000L,
-                segments);
+                segments,
+                token.get()));
 
         double hitsBefore = meterRegistry.counter("vedioai.asr.cache", "result", "hit").count();
         Optional<MediaTranscript> reused = transcriptService.getOrTranscribe(
@@ -120,6 +127,50 @@ class Phase1InfraIT extends IdentityIntegrationTestBase {
         Optional<String> readyText = transcriptService.findReadyText(owner.userId(), mediaId);
         assertTrue(readyText.isPresent());
         assertTrue(readyText.get().contains("洛必达法则"));
+    }
+
+    @Test
+    void transcriptFenceRejectsStaleExecutionAndMediaDeleteRemovesTranscript() {
+        RegisteredUser owner = registerUser("字幕栅栏用户");
+        long mediaId = insertReadyMedia(owner.userId());
+
+        Optional<Long> firstClaim = transcriptRepository.tryClaimRunning(
+                mediaId, owner.userId(), "test-asr", 12_000L);
+        assertTrue(firstClaim.isPresent());
+        long firstToken = firstClaim.get();
+
+        // Simulate an expired RUNNING claim reclaimed by a second worker.
+        jdbcTemplate.update(
+                "UPDATE media_transcript SET updated_at = DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 20 MINUTE) WHERE media_id = ?",
+                mediaId);
+        Optional<Long> secondClaim = transcriptRepository.tryClaimRunning(
+                mediaId, owner.userId(), "test-asr", 12_000L);
+        assertTrue(secondClaim.isPresent());
+        assertTrue(secondClaim.get() > firstToken);
+
+        List<TranscriptSegment> segments = List.of(
+                new TranscriptSegment(0, 0L, 12000L, "新执行字幕"));
+        assertFalse(transcriptRepository.saveReady(
+                mediaId, owner.userId(), "test-asr", "zh", "新执行字幕",
+                12_000L, segments, firstToken));
+        assertFalse(transcriptRepository.markFailed(
+                mediaId, owner.userId(), firstToken, "stale"));
+        assertFalse(transcriptRepository.releaseEmptyClaim(
+                mediaId, owner.userId(), firstToken));
+        assertTrue(transcriptRepository.saveReady(
+                mediaId, owner.userId(), "test-asr", "zh", "新执行字幕",
+                12_000L, segments, secondClaim.get()));
+
+        String mediaUid = jdbcTemplate.queryForObject(
+                "SELECT media_uid FROM media WHERE id = ?", String.class, mediaId);
+        mediaDeleteService.delete(owner.userId(), mediaUid, 2L);
+
+        assertTrue(transcriptRepository.findReady(owner.userId(), mediaId).isEmpty());
+        assertEquals(0L, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM media_transcript WHERE media_id = ?", Long.class, mediaId));
+        assertEquals(0L, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM media_transcript_segment WHERE media_id = ?",
+                Long.class, mediaId));
     }
 
     @Test

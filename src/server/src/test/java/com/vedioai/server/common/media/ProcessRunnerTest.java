@@ -99,6 +99,10 @@ class ProcessRunnerTest {
         String sanitized = ProcessRunner.sanitize(raw);
         assertFalse(sanitized.contains("secret123"));
         assertTrue(sanitized.contains("http://127.0.0.1:9000/bucket/obj?<redacted>"));
+
+        String truncatedTail = "X-Amz-Signature=secret456&X-Amz-Expires=600': failed";
+        String truncatedSanitized = ProcessRunner.sanitize(truncatedTail);
+        assertFalse(truncatedSanitized.contains("secret456"));
     }
 
     private static List<String> helper(String mode, String value) {

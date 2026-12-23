@@ -98,7 +98,7 @@ public class MailOutboxDispatcher {
             log.warn("mail_dispatch_failed id={} attempt={} type={} message={}",
                     claimed.id(), claimed.attemptNo(),
                     exception.getClass().getSimpleName(), exception.getMessage());
-            return false;
+            throw exception;
         }
     }
 

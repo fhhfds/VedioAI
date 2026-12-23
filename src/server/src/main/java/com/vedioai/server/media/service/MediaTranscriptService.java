@@ -1,8 +1,10 @@
 package com.vedioai.server.media.service;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 
+import com.vedioai.server.common.async.JobLeaseRenewer;
 import com.vedioai.server.media.domain.MediaTranscript;
 import com.vedioai.server.media.domain.TranscriptSegment;
 import com.vedioai.server.media.repository.MediaTranscriptRepository;
@@ -22,19 +24,24 @@ import org.springframework.stereotype.Service;
 public class MediaTranscriptService {
 
     private static final Logger log = LoggerFactory.getLogger(MediaTranscriptService.class);
+    private static final Duration CONCURRENT_WAIT_TIMEOUT = Duration.ofMinutes(15);
+    private static final long CONCURRENT_WAIT_POLL_MILLIS = 500;
 
     private final MediaTranscriptRepository repository;
     private final AsrTranscriptionPort asrPort;
     private final MeterRegistry meterRegistry;
+    private final JobLeaseRenewer leaseRenewer;
 
     public MediaTranscriptService(
             MediaTranscriptRepository repository,
             AsrTranscriptionPort asrPort,
-            MeterRegistry meterRegistry) {
+            MeterRegistry meterRegistry,
+            JobLeaseRenewer leaseRenewer) {
 
         this.repository = repository;
         this.asrPort = asrPort;
         this.meterRegistry = meterRegistry;
+        this.leaseRenewer = leaseRenewer;
     }
 
     public Optional<MediaTranscript> findReady(String ownerId, long mediaId) {
@@ -51,90 +58,141 @@ public class MediaTranscriptService {
             String objectKey,
             Long durationMs) {
 
-        String asrModel = asrPort.modelName();
-        Optional<MediaTranscript> cached = repository.findReady(ownerId, mediaId)
-                .filter(transcript -> asrModel.equals(transcript.asrModel()));
+        Optional<MediaTranscript> cached = repository.findReady(ownerId, mediaId);
         if (cached.isPresent()) {
-            meterRegistry.counter("vedioai.asr.cache", "result", "hit").increment();
-            log.info("media_transcript_cache_hit mediaId={} segments={}",
-                    mediaId, cached.get().segments().size());
+            recordCacheHit(mediaId, cached.get());
             return cached;
         }
-
         if (!asrPort.isEnabled()) {
             return Optional.empty();
         }
 
-        boolean claimed = repository.tryClaimRunning(
-                mediaId, ownerId, asrModel, durationMs);
-        if (!claimed) {
-            Optional<MediaTranscript> readyAfterRace = waitForConcurrentTranscript(
-                    ownerId, mediaId, asrModel);
-            if (readyAfterRace.isPresent()) {
-                meterRegistry.counter("vedioai.asr.cache", "result", "hit").increment();
-                return readyAfterRace;
-            }
-            throw new IllegalStateException("字幕正在生成，请稍后重试");
+        String asrModel = asrPort.modelName();
+        ClaimResult claim = claimOrWait(ownerId, mediaId, asrModel, durationMs);
+        if (claim.ready() != null) {
+            return Optional.of(claim.ready());
         }
-
+        if (claim.unavailable()) {
+            throw new MediaNotReadyException();
+        }
+        long fenceToken = claim.fenceToken();
         meterRegistry.counter("vedioai.asr.cache", "result", "miss").increment();
-        try {
-            TranscriptPayload payload = asrPort.transcribeDetailed(objectKey, durationMs);
-            if (payload == null || payload.fullText() == null || payload.fullText().isBlank()) {
-                if (claimed) {
-                    repository.releaseEmptyClaim(mediaId);
+
+        try (JobLeaseRenewer.LeaseHandle ignored = leaseRenewer.register(
+                "transcript:" + mediaId + ":" + fenceToken,
+                () -> repository.renewClaim(ownerId, mediaId, fenceToken))) {
+            try {
+                TranscriptPayload payload = asrPort.transcribeDetailed(objectKey, durationMs);
+                if (payload == null || payload.fullText() == null || payload.fullText().isBlank()) {
+                    if (!repository.releaseEmptyClaim(mediaId, ownerId, fenceToken)) {
+                        Optional<MediaTranscript> ready = repository.findReady(ownerId, mediaId);
+                        if (ready.isPresent()) {
+                            recordCacheHit(mediaId, ready.get());
+                            return ready;
+                        }
+                        throw new TranscriptInProgressException("字幕正在生成，请稍后重试");
+                    }
+                    return Optional.empty();
                 }
-                return Optional.empty();
+                List<TranscriptSegment> segments = payload.segments() == null
+                        ? List.of()
+                        : payload.segments();
+                String savedModel = asrPort.modelName();
+                boolean saved = repository.saveReady(
+                        mediaId,
+                        ownerId,
+                        savedModel,
+                        payload.language(),
+                        payload.fullText(),
+                        durationMs,
+                        segments,
+                        fenceToken);
+                if (!saved) {
+                    Optional<MediaTranscript> ready = repository.findReady(ownerId, mediaId);
+                    if (ready.isPresent()) {
+                        recordCacheHit(mediaId, ready.get());
+                        return ready;
+                    }
+                    throw new TranscriptInProgressException("字幕状态已变化，请稍后重试");
+                }
+                log.info("media_transcript_saved mediaId={} segments={} chars={}",
+                        mediaId, segments.size(), payload.fullText().length());
+                return Optional.of(new MediaTranscript(
+                        mediaId,
+                        ownerId,
+                        savedModel,
+                        payload.language(),
+                        "READY",
+                        payload.fullText(),
+                        segments,
+                        durationMs));
+            } catch (TranscriptInProgressException exception) {
+                throw exception;
+            } catch (RuntimeException exception) {
+                repository.markFailed(mediaId, ownerId, fenceToken, exception.getMessage());
+                throw exception;
             }
-            List<TranscriptSegment> segments = payload.segments() == null
-                    ? List.of()
-                    : payload.segments();
-            repository.saveReady(
-                    mediaId,
-                    ownerId,
-                    asrPort.modelName(),
-                    payload.language(),
-                    payload.fullText(),
-                    durationMs,
-                    segments);
-            log.info("media_transcript_saved mediaId={} segments={} chars={}",
-                    mediaId, segments.size(), payload.fullText().length());
-            return Optional.of(new MediaTranscript(
-                    mediaId,
-                    ownerId,
-                    asrPort.modelName(),
-                    payload.language(),
-                    "READY",
-                    payload.fullText(),
-                    segments,
-                    durationMs));
-        } catch (RuntimeException exception) {
-            if (claimed) {
-                repository.markFailed(mediaId, exception.getMessage());
-            }
-            throw exception;
         }
     }
 
-    private Optional<MediaTranscript> waitForConcurrentTranscript(
+    private ClaimResult claimOrWait(
             String ownerId,
             long mediaId,
-            String asrModel) {
+            String asrModel,
+            Long durationMs) {
 
-        for (int attempt = 0; attempt < 25; attempt++) {
-            Optional<MediaTranscript> ready = repository.findReady(ownerId, mediaId)
-                    .filter(transcript -> asrModel.equals(transcript.asrModel()));
+        long deadline = System.nanoTime() + CONCURRENT_WAIT_TIMEOUT.toNanos();
+        while (true) {
+            Optional<Long> claimed = repository.tryClaimRunning(
+                    mediaId, ownerId, asrModel, durationMs);
+            if (claimed.isPresent()) {
+                return new ClaimResult(claimed.get(), null, false);
+            }
+
+            Optional<MediaTranscript> ready = repository.findReady(ownerId, mediaId);
             if (ready.isPresent()) {
-                return ready;
+                recordCacheHit(mediaId, ready.get());
+                return new ClaimResult(0L, ready.get(), false);
+            }
+            if (!repository.isClaimActive(ownerId, mediaId)
+                    && !repository.isMediaReady(ownerId, mediaId)) {
+                return new ClaimResult(0L, null, true);
+            }
+            if (System.nanoTime() - deadline >= 0) {
+                throw new TranscriptInProgressException("字幕正在生成，请稍后重试");
             }
             try {
-                Thread.sleep(200);
+                Thread.sleep(CONCURRENT_WAIT_POLL_MILLIS);
             } catch (InterruptedException exception) {
                 Thread.currentThread().interrupt();
-                return Optional.empty();
+                throw new TranscriptInProgressException("字幕生成等待被中断");
             }
         }
-        return repository.findReady(ownerId, mediaId)
-                .filter(transcript -> asrModel.equals(transcript.asrModel()));
+    }
+
+    private void recordCacheHit(long mediaId, MediaTranscript transcript) {
+        meterRegistry.counter("vedioai.asr.cache", "result", "hit").increment();
+        log.info("media_transcript_cache_hit mediaId={} segments={}",
+                mediaId, transcript.segments().size());
+    }
+
+    public static class TranscriptInProgressException extends RuntimeException {
+
+        public TranscriptInProgressException(String message) {
+            super(message);
+        }
+    }
+
+    public static class MediaNotReadyException extends RuntimeException {
+
+        public MediaNotReadyException() {
+            super("素材尚未就绪");
+        }
+    }
+
+    private record ClaimResult(
+            long fenceToken,
+            MediaTranscript ready,
+            boolean unavailable) {
     }
 }

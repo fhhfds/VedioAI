@@ -1,15 +1,21 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { AuthApiError } from '@/api/auth'
 import {
+  createMediaFolder,
   deleteMedia,
+  deleteMediaFolder,
   fetchMediaDetail,
+  fetchMediaFolders,
   fetchMediaList,
   fetchMediaPolicy,
   fetchPlaybackTicket,
+  renameMediaFolder,
+  updateMediaFolder,
   type MediaDetail,
+  type MediaFolder,
   type MediaPolicy,
   type MediaSort,
   type MediaStatus,
@@ -29,11 +35,31 @@ const statusOptions: ReadonlyArray<{ value: '' | MediaStatus; label: string }> =
   { value: 'FAILED', label: '失败' },
 ]
 
+const UNFILED_FOLDER = 'UNFILED'
+
 const filters = ref<{
   q: string
   status: '' | MediaStatus
   sort: MediaSort
 }>({ q: '', status: '', sort: 'CREATED_DESC' })
+const folders = ref<MediaFolder[]>([])
+const foldersLoading = ref(false)
+const unfiledCount = ref(0)
+const totalMediaCount = ref(0)
+const selectedFolderId = ref('')
+const folderActionError = ref('')
+const movingMediaId = ref('')
+const folderDialogOpen = ref(false)
+const folderDialogMode = ref<'create' | 'rename'>('create')
+const folderDialogTarget = ref<MediaFolder | null>(null)
+const folderNameInput = ref('')
+const folderNameInputRef = ref<HTMLInputElement | null>(null)
+const folderDialogError = ref('')
+const folderDialogBusy = ref(false)
+const deleteFolderTarget = ref<MediaFolder | null>(null)
+const deleteFolderDialogOpen = ref(false)
+const deleteFolderBusy = ref(false)
+const deleteFolderError = ref('')
 const view = ref<'grid' | 'list'>('grid')
 const page = ref(1)
 const pageSize = 20
@@ -48,6 +74,7 @@ const selectedId = ref('')
 const detail = ref<MediaDetail | null>(null)
 const detailLoading = ref(false)
 const detailError = ref('')
+const videoRef = ref<HTMLVideoElement | null>(null)
 const playbackUrl = ref('')
 const playbackLoading = ref(false)
 const playbackError = ref('')
@@ -60,10 +87,21 @@ const deleteDialogError = ref('')
 
 let loadSequence = 0
 let detailSequence = 0
+let ticketSequence = 0
 let searchTimer: number | undefined
 
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
 const hasFilters = computed(() => Boolean(filters.value.q || filters.value.status))
+const selectedFolder = computed(() =>
+  folders.value.find((folder) => folder.folderId === selectedFolderId.value) ?? null,
+)
+const defaultUploadFolderId = computed(() => selectedFolder.value?.folderId ?? '')
+const emptyStateTitle = computed(() => {
+  if (hasFilters.value) return '没有符合条件的素材'
+  if (selectedFolderId.value === UNFILED_FOLDER) return '未分类暂无素材'
+  if (selectedFolder.value) return '该文件夹暂无素材'
+  return '还没有素材'
+})
 
 function onGlobalKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && selectedId.value && !deleteDialogOpen.value) {
@@ -74,6 +112,7 @@ function onGlobalKeydown(event: KeyboardEvent) {
 onMounted(() => {
   document.addEventListener('keydown', onGlobalKeydown)
   void loadPolicy()
+  void loadFolders()
   void load()
 })
 
@@ -109,6 +148,30 @@ async function loadPolicy() {
   }
 }
 
+async function loadFolders() {
+  foldersLoading.value = true
+  folderActionError.value = ''
+  try {
+    const result = await fetchMediaFolders()
+    folders.value = result.items
+    unfiledCount.value = result.unfiledCount
+    totalMediaCount.value = result.totalCount
+    if (
+      selectedFolderId.value
+      && selectedFolderId.value !== UNFILED_FOLDER
+      && !result.items.some((folder) => folder.folderId === selectedFolderId.value)
+    ) {
+      selectedFolderId.value = ''
+    }
+  } catch (error) {
+    folderActionError.value = error instanceof AuthApiError
+      ? error.message
+      : '无法加载文件夹。'
+  } finally {
+    foldersLoading.value = false
+  }
+}
+
 async function load() {
   const sequence = ++loadSequence
   loading.value = true
@@ -118,6 +181,7 @@ async function load() {
     const result = await fetchMediaList({
       q: filters.value.q.trim() || undefined,
       status: filters.value.status || undefined,
+      folderId: selectedFolderId.value || undefined,
       page: page.value,
       pageSize,
       sort: filters.value.sort,
@@ -152,6 +216,164 @@ function clearFilters() {
   filters.value.sort = 'CREATED_DESC'
 }
 
+async function selectFolder(folderId: string) {
+  if (selectedFolderId.value === folderId) return
+  selectedFolderId.value = folderId
+  folderActionError.value = ''
+  page.value = 1
+  await load()
+}
+
+function openCreateFolder() {
+  folderDialogMode.value = 'create'
+  folderDialogTarget.value = null
+  folderNameInput.value = ''
+  folderDialogError.value = ''
+  folderDialogOpen.value = true
+  void focusFolderNameInput()
+}
+
+function openRenameFolder(folder: MediaFolder) {
+  folderDialogMode.value = 'rename'
+  folderDialogTarget.value = folder
+  folderNameInput.value = folder.name
+  folderDialogError.value = ''
+  folderDialogOpen.value = true
+  void focusFolderNameInput()
+}
+
+async function focusFolderNameInput() {
+  await nextTick()
+  folderNameInputRef.value?.focus()
+  folderNameInputRef.value?.select()
+}
+
+function closeFolderDialog() {
+  if (folderDialogBusy.value) return
+  folderDialogOpen.value = false
+  folderDialogError.value = ''
+}
+
+async function submitFolderDialog() {
+  if (folderDialogBusy.value) return
+  const name = folderNameInput.value.trim()
+  if (!name) {
+    folderDialogError.value = '请输入文件夹名称'
+    return
+  }
+  if ([...name].length > 80) {
+    folderDialogError.value = '文件夹名称最长 80 个字符'
+    return
+  }
+  folderDialogBusy.value = true
+  folderDialogError.value = ''
+  try {
+    if (folderDialogMode.value === 'create') {
+      const created = await createMediaFolder(name)
+      folderDialogOpen.value = false
+      await loadFolders()
+      await selectFolder(created.folderId)
+    } else {
+      const target = folderDialogTarget.value
+      if (!target) return
+      const updated = await renameMediaFolder(target.folderId, name)
+      folderDialogOpen.value = false
+      await loadFolders()
+      if (detail.value?.folderId === updated.folderId) {
+        detail.value = { ...detail.value, folderName: updated.name }
+      }
+      await load()
+    }
+  } catch (error) {
+    folderDialogError.value = error instanceof AuthApiError ? error.message : '操作失败'
+  } finally {
+    folderDialogBusy.value = false
+  }
+}
+
+function requestDeleteFolder(folder: MediaFolder) {
+  deleteFolderTarget.value = folder
+  deleteFolderError.value = ''
+  deleteFolderDialogOpen.value = true
+}
+
+function cancelDeleteFolder() {
+  if (deleteFolderBusy.value) return
+  deleteFolderDialogOpen.value = false
+  deleteFolderTarget.value = null
+  deleteFolderError.value = ''
+}
+
+async function confirmDeleteFolder() {
+  const target = deleteFolderTarget.value
+  if (!target || deleteFolderBusy.value) return
+  deleteFolderBusy.value = true
+  deleteFolderError.value = ''
+  try {
+    const wasSelected = selectedFolderId.value === target.folderId
+    await deleteMediaFolder(target.folderId)
+    deleteFolderDialogOpen.value = false
+    deleteFolderTarget.value = null
+    if (detail.value?.folderId === target.folderId) {
+      detail.value = { ...detail.value, folderId: null, folderName: null }
+    }
+    await loadFolders()
+    if (wasSelected) {
+      selectedFolderId.value = ''
+      page.value = 1
+    }
+    await load()
+  } catch (error) {
+    deleteFolderError.value = error instanceof AuthApiError ? error.message : '删除失败'
+  } finally {
+    deleteFolderBusy.value = false
+  }
+}
+
+async function moveMedia(mediaId: string, folderId: string): Promise<boolean> {
+  if (movingMediaId.value) return false
+  movingMediaId.value = mediaId
+  folderActionError.value = ''
+  try {
+    const result = await updateMediaFolder(mediaId, folderId || null)
+    if (detail.value?.mediaId === mediaId) {
+      detail.value = {
+        ...detail.value,
+        folderId: result.folderId,
+        folderName: result.folderName,
+      }
+    }
+    await loadFolders()
+    await load()
+    return true
+  } catch (error) {
+    folderActionError.value = error instanceof AuthApiError ? error.message : '移动失败'
+    return false
+  } finally {
+    movingMediaId.value = ''
+  }
+}
+
+async function onCardFolderChange(item: MediaSummary, event: Event) {
+  const select = event.target as HTMLSelectElement
+  const previous = item.folderId || ''
+  const moved = await moveMedia(item.mediaId, select.value)
+  if (!moved) select.value = previous
+}
+
+async function onDetailFolderChange(event: Event) {
+  const select = event.target as HTMLSelectElement
+  if (!detail.value) return
+  const previous = detail.value.folderId || ''
+  const moved = await moveMedia(detail.value.mediaId, select.value)
+  if (!moved) select.value = previous
+}
+
+async function onUploaded() {
+  await loadFolders()
+  await load()
+}
+
 function jumpToWorkflow(mediaId: string, target: 'highlights' | 'narration') {
   closeDetail()
   void router.push({ name: target, query: { mediaId } })
@@ -162,6 +384,10 @@ async function openDetail(item: MediaSummary) {
   detail.value = null
   detailError.value = ''
   detailLoading.value = true
+  ticketSequence += 1
+  playbackRetried = false
+  playbackResumeSec = 0
+  playbackShouldResume = false
   playbackUrl.value = ''
   playbackError.value = ''
   playbackLoading.value = false
@@ -183,10 +409,14 @@ async function openDetail(item: MediaSummary) {
 
 function closeDetail() {
   detailSequence += 1
+  ticketSequence += 1
   selectedId.value = ''
   detail.value = null
   detailError.value = ''
   detailLoading.value = false
+  playbackRetried = false
+  playbackResumeSec = 0
+  playbackShouldResume = false
   playbackUrl.value = ''
   playbackError.value = ''
   playbackLoading.value = false
@@ -228,34 +458,64 @@ async function confirmDelete() {
 }
 
 let playbackRetried = false
+let playbackResumeSec = 0
+let playbackShouldResume = false
 
 function startPlayback() {
   void loadPlaybackTicket(false)
 }
 
 async function loadPlaybackTicket(isRetry: boolean) {
-  if (!detail.value || playbackLoading.value) return
+  const mediaId = detail.value?.mediaId
+  if (!mediaId || playbackLoading.value) return
+  const seq = ++ticketSequence
 
   if (!isRetry) {
     playbackRetried = false
+    playbackResumeSec = 0
+    playbackShouldResume = false
   }
+  playbackUrl.value = ''
   playbackLoading.value = true
   playbackError.value = ''
   try {
-    const ticket = await fetchPlaybackTicket(detail.value.mediaId)
+    const ticket = await fetchPlaybackTicket(mediaId)
+    if (seq !== ticketSequence || detail.value?.mediaId !== mediaId) return
     playbackUrl.value = ticket.url
   } catch (error) {
+    if (seq !== ticketSequence || detail.value?.mediaId !== mediaId) return
     playbackError.value = error instanceof AuthApiError
       ? error.message
       : '播放失败'
   } finally {
-    playbackLoading.value = false
+    if (seq === ticketSequence) playbackLoading.value = false
+  }
+}
+
+function onPlaybackStarted() {
+  playbackRetried = false
+}
+
+function onPlaybackLoaded() {
+  const video = videoRef.value
+  if (!video) return
+  if (playbackResumeSec > 0) {
+    video.currentTime = playbackResumeSec
+    playbackResumeSec = 0
+    if (playbackShouldResume) {
+      void video.play()
+    } else {
+      video.pause()
+    }
   }
 }
 
 function playbackFailed() {
   if (!playbackRetried && detail.value) {
     playbackRetried = true
+    const video = videoRef.value
+    playbackResumeSec = video && Number.isFinite(video.currentTime) ? video.currentTime : 0
+    playbackShouldResume = Boolean(video && !video.paused)
     void loadPlaybackTicket(true)
     return
   }
@@ -321,6 +581,87 @@ function coverTone(id: string, status: MediaStatus) {
       </button>
     </header>
 
+    <div class="media-layout">
+      <aside class="folder-sidebar" aria-label="素材文件夹">
+        <div class="folder-sidebar-head">
+          <span>文件夹</span>
+          <button class="folder-add-btn" type="button" title="新建文件夹" aria-label="新建文件夹" @click="openCreateFolder">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+          </button>
+        </div>
+        <div class="folder-list">
+          <button
+            type="button"
+            class="folder-item"
+            :class="{ active: selectedFolderId === '' }"
+            :aria-pressed="selectedFolderId === ''"
+            @click="selectFolder('')"
+          >
+            <span class="folder-label">全部素材</span>
+            <span class="folder-count mono">{{ totalMediaCount }}</span>
+          </button>
+          <button
+            type="button"
+            class="folder-item"
+            :class="{ active: selectedFolderId === UNFILED_FOLDER }"
+            :aria-pressed="selectedFolderId === UNFILED_FOLDER"
+            @click="selectFolder(UNFILED_FOLDER)"
+          >
+            <span class="folder-label">未分类</span>
+            <span class="folder-count mono">{{ unfiledCount }}</span>
+          </button>
+
+          <div
+            v-for="folder in folders"
+            :key="folder.folderId"
+            class="folder-row"
+            :class="{ active: selectedFolderId === folder.folderId }"
+          >
+            <button
+              type="button"
+              class="folder-item"
+              :aria-pressed="selectedFolderId === folder.folderId"
+              @click="selectFolder(folder.folderId)"
+            >
+              <span class="folder-label" :title="folder.name">{{ folder.name }}</span>
+              <span class="folder-count mono">{{ folder.mediaCount }}</span>
+            </button>
+            <div class="folder-actions">
+              <button
+                type="button"
+                class="folder-icon-btn"
+                :aria-label="`重命名 ${folder.name}`"
+                title="重命名"
+                @click.stop="openRenameFolder(folder)"
+              >
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 20h9" />
+                  <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                class="folder-icon-btn"
+                :aria-label="`删除 ${folder.name}`"
+                title="删除"
+                @click.stop="requestDeleteFolder(folder)"
+              >
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+                  <path d="M18 6 6 18M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <p v-if="foldersLoading && folders.length === 0" class="folder-hint">加载中…</p>
+          <p v-else-if="folders.length === 0" class="folder-hint">暂无文件夹</p>
+        </div>
+        <p v-if="folderActionError" class="folder-action-error" role="alert">{{ folderActionError }}</p>
+      </aside>
+
+      <div class="media-main">
     <section class="media-toolbar" aria-label="素材筛选">
       <div class="toolbar-left">
         <div class="media-search">
@@ -413,7 +754,7 @@ function coverTone(id: string, status: MediaStatus) {
     </section>
 
     <section v-else-if="items.length === 0" class="media-state media-empty">
-      <h2>{{ hasFilters ? '没有符合条件的素材' : '还没有素材' }}</h2>
+      <h2>{{ emptyStateTitle }}</h2>
       <button v-if="hasFilters" class="btn-ghost" type="button" @click="clearFilters">清除筛选</button>
       <button v-else class="primary" type="button" :disabled="!policy" @click="uploadOpen = true">添加视频</button>
     </section>
@@ -480,6 +821,24 @@ function coverTone(id: string, status: MediaStatus) {
             </span>
           </div>
 
+          <label class="card-folder-field" @click.stop>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3.5 6.5a1.5 1.5 0 0 1 1.5-1.5h4l2 2.2h8a1.5 1.5 0 0 1 1.5 1.5v8.8a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5Z" />
+            </svg>
+            <select
+              class="card-folder-select"
+              :value="item.folderId || ''"
+              :disabled="movingMediaId === item.mediaId"
+              aria-label="所属文件夹"
+              @change.stop="onCardFolderChange(item, $event)"
+            >
+              <option value="">未分类</option>
+              <option v-for="folder in folders" :key="folder.folderId" :value="folder.folderId">
+                {{ folder.name }}
+              </option>
+            </select>
+          </label>
+
           <div class="media-card-footer">
             <span class="mono">{{ formatBytes(item.sizeBytes) }}</span>
             <span>{{ formatDate(item.createdAt) }}</span>
@@ -506,6 +865,8 @@ function coverTone(id: string, status: MediaStatus) {
       <span class="mono">第 {{ page }} / {{ totalPages }} 页 · 共 {{ total }} 项</span>
       <button class="btn-ghost page-btn" type="button" :disabled="page >= totalPages || loading" @click="goPage(page + 1)">下一页</button>
     </nav>
+      </div>
+    </div>
   </section>
 
   <Teleport to="body">
@@ -529,11 +890,14 @@ function coverTone(id: string, status: MediaStatus) {
               <div class="inspector-stage">
                 <video
                   v-if="playbackUrl"
+                  ref="videoRef"
                   class="media-player"
                   :src="playbackUrl"
                   controls
                   autoplay
                   playsinline
+                  @playing="onPlaybackStarted"
+                  @loadedmetadata="onPlaybackLoaded"
                   @error="playbackFailed"
                 ></video>
 
@@ -557,6 +921,24 @@ function coverTone(id: string, status: MediaStatus) {
               </div>
 
               <p v-if="playbackError" class="auth-message auth-field-error" role="alert">{{ playbackError }}</p>
+
+              <section class="detail-folder-section">
+                <label class="detail-folder-field">
+                  <span>文件夹</span>
+                  <select
+                    :value="detail.folderId || ''"
+                    :disabled="movingMediaId === detail.mediaId"
+                    aria-label="所属文件夹"
+                    @change="onDetailFolderChange"
+                  >
+                    <option value="">未分类</option>
+                    <option v-for="folder in folders" :key="folder.folderId" :value="folder.folderId">
+                      {{ folder.name }}
+                    </option>
+                  </select>
+                </label>
+                <p v-if="folderActionError" class="auth-message auth-field-error" role="alert">{{ folderActionError }}</p>
+              </section>
 
               <div v-if="detail.status === 'READY'" class="inspector-handoff">
                 <button
@@ -634,11 +1016,54 @@ function coverTone(id: string, status: MediaStatus) {
     </Transition>
   </Teleport>
 
+  <Teleport to="body">
+    <Transition name="confirm">
+      <div v-if="folderDialogOpen" class="folder-dialog-backdrop" @mousedown.self="closeFolderDialog">
+        <section class="folder-dialog" role="dialog" aria-modal="true" aria-labelledby="folder-dialog-title">
+          <h2 id="folder-dialog-title">{{ folderDialogMode === 'create' ? '新建文件夹' : '重命名文件夹' }}</h2>
+          <input
+            ref="folderNameInputRef"
+            v-model="folderNameInput"
+            class="folder-name-input"
+            type="text"
+            maxlength="80"
+            placeholder="文件夹名称"
+            aria-label="文件夹名称"
+            :disabled="folderDialogBusy"
+            @keydown.enter.prevent="submitFolderDialog"
+            @keydown.esc.prevent="closeFolderDialog"
+          >
+          <p v-if="folderDialogError" class="folder-dialog-error" role="alert">{{ folderDialogError }}</p>
+          <div class="folder-dialog-actions">
+            <button class="btn-ghost" type="button" :disabled="folderDialogBusy" @click="closeFolderDialog">取消</button>
+            <button class="primary" type="button" :disabled="folderDialogBusy" @click="submitFolderDialog">
+              {{ folderDialogBusy ? '处理中…' : folderDialogMode === 'create' ? '创建' : '保存' }}
+            </button>
+          </div>
+        </section>
+      </div>
+    </Transition>
+  </Teleport>
+
   <UploadDialog
     :open="uploadOpen"
     :policy="policy"
+    :folders="folders"
+    :default-folder-id="defaultUploadFolderId"
     @close="uploadOpen = false"
-    @uploaded="load"
+    @uploaded="onUploaded"
+  />
+
+  <ConfirmDialog
+    :open="deleteFolderDialogOpen"
+    title="删除文件夹"
+    :message="`删除文件夹「${deleteFolderTarget?.name || ''}」？其中的视频会移到未分类。`"
+    confirm-label="删除"
+    danger
+    :loading="deleteFolderBusy"
+    :error="deleteFolderError"
+    @cancel="cancelDeleteFolder"
+    @confirm="confirmDeleteFolder"
   />
 
   <ConfirmDialog
@@ -656,6 +1081,166 @@ function coverTone(id: string, status: MediaStatus) {
 
 <style scoped>
 .media-page {
+  gap: 18px;
+}
+
+.media-layout {
+  display: grid;
+  grid-template-columns: 188px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.folder-sidebar {
+  position: sticky;
+  top: 16px;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.folder-sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.folder-add-btn {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.folder-add-btn:hover {
+  border-color: var(--line-strong);
+  background: var(--hover);
+  color: var(--text);
+}
+
+.folder-list {
+  display: grid;
+  gap: 3px;
+}
+
+.folder-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 8px;
+}
+
+.folder-item {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.folder-item:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.folder-item[aria-pressed='true'],
+.folder-row.active {
+  background: var(--amber-soft);
+}
+
+.folder-item[aria-pressed='true'] {
+  color: var(--text);
+}
+
+.folder-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-count {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.folder-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 1px;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.folder-row:hover .folder-actions,
+.folder-row:focus-within .folder-actions {
+  opacity: 1;
+}
+
+.folder-icon-btn {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.folder-icon-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.folder-icon-btn:last-child:hover {
+  color: var(--error);
+}
+
+.folder-hint {
+  margin: 4px 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.folder-action-error {
+  margin: 0;
+  color: var(--error);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.media-main {
+  display: grid;
+  min-width: 0;
   gap: 18px;
 }
 
@@ -1109,6 +1694,37 @@ function coverTone(id: string, status: MediaStatus) {
   color: var(--error);
 }
 
+.card-folder-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+
+.card-folder-select {
+  min-width: 0;
+  flex: 1;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--inset);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.card-folder-select:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.card-folder-select:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
 .media-card-footer {
   display: flex;
   align-items: center;
@@ -1269,6 +1885,37 @@ function coverTone(id: string, status: MediaStatus) {
   gap: 10px;
 }
 
+.detail-folder-section {
+  display: grid;
+  gap: 8px;
+}
+
+.detail-folder-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--inset);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+
+.detail-folder-field select {
+  min-width: 0;
+  flex: 0 1 230px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+}
+
 .facts-section h3 {
   margin: 0 0 10px;
   color: var(--text-secondary);
@@ -1366,6 +2013,102 @@ function coverTone(id: string, status: MediaStatus) {
 .drawer-enter-from .media-drawer,
 .drawer-leave-to .media-drawer {
   transform: translateX(100%);
+}
+
+.folder-dialog-backdrop {
+  position: fixed;
+  z-index: 110;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: var(--backdrop);
+  backdrop-filter: blur(4px);
+}
+
+.folder-dialog {
+  display: grid;
+  gap: 14px;
+  width: min(100%, 380px);
+  padding: 20px;
+  border: 1px solid var(--line-strong);
+  border-radius: 16px;
+  background: var(--elevated);
+  box-shadow: var(--shadow-popover);
+}
+
+.folder-dialog h2 {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 620;
+  letter-spacing: -0.02em;
+}
+
+.folder-name-input {
+  height: 38px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--inset);
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+}
+
+.folder-name-input:focus {
+  border-color: var(--amber);
+  outline: none;
+}
+
+.folder-dialog-error {
+  margin: 0;
+  color: var(--error);
+  font-size: 12.5px;
+}
+
+.folder-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.confirm-enter-active,
+.confirm-leave-active {
+  transition: opacity 160ms ease;
+}
+
+.confirm-enter-from,
+.confirm-leave-to {
+  opacity: 0;
+}
+
+@media (max-width: 900px) {
+  .media-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .folder-sidebar {
+    position: static;
+  }
+
+  .folder-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .folder-row {
+    flex: 0 1 auto;
+    max-width: 220px;
+  }
+
+  .folder-actions {
+    opacity: 1;
+  }
+
+  .folder-hint {
+    width: 100%;
+  }
 }
 
 @media (max-width: 640px) {

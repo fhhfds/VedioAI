@@ -90,6 +90,11 @@ public class AnalysisWorker {
                         .orElse(null);
                 log.info("analysis_transcript runId={} chars={}",
                         job.runUid(), transcript == null ? 0 : transcript.length());
+                if (!repository.isMediaReady(job.ownerId(), job.mediaId())) {
+                    repository.fail(job, "MEDIA_NOT_READY", "素材尚未就绪");
+                    log.info("analysis_media_not_ready runId={}", job.runUid());
+                    return true;
+                }
                 repository.updateStage(job, "ANALYZING");
                 AnalysisReport report = provider.analyze(new AnalysisInput(
                         job.displayName(),
@@ -99,7 +104,20 @@ public class AnalysisWorker {
                         job.goal(),
                         job.model(),
                         transcript));
-                repository.complete(job, transcript, objectMapper.writeValueAsString(report));
+                if (!repository.complete(job, transcript, objectMapper.writeValueAsString(report))) {
+                    repository.fail(job, "MEDIA_NOT_READY", "素材尚未就绪");
+                    log.warn("analysis_complete_rejected runId={}", job.runUid());
+                    return true;
+                }
+                return true;
+            } catch (MediaTranscriptService.TranscriptInProgressException exception) {
+                boolean released = repository.release(job);
+                log.info("analysis_released_transcript_busy runId={} released={}",
+                        job.runUid(), released);
+                return true;
+            } catch (MediaTranscriptService.MediaNotReadyException exception) {
+                repository.fail(job, "MEDIA_NOT_READY", "素材尚未就绪");
+                log.info("analysis_media_not_ready runId={}", job.runUid());
                 return true;
             } catch (AnalysisProviderException exception) {
                 repository.fail(job, "AI_PROVIDER_ERROR", exception.getMessage());

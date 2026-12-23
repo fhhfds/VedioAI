@@ -19,5 +19,7 @@ public record MediaDetailView(
         Integer height,
         MediaFailureView failure,
         String processingJobId,
-        DeletionImpactView deletion) {
+        DeletionImpactView deletion,
+        String folderId,
+        String folderName) {
 }
