@@ -5,6 +5,8 @@ import java.io.InputStream;
 import com.vedioai.server.common.api.ApiResponse;
 import com.vedioai.server.common.identity.CurrentActor;
 import com.vedioai.server.common.identity.CurrentActorProvider;
+import com.vedioai.server.common.ratelimit.RateLimit;
+import com.vedioai.server.common.ratelimit.RateLimitKey;
 import com.vedioai.server.common.web.TraceIdFilter;
 import com.vedioai.server.media.dto.UploadCompletionView;
 import com.vedioai.server.media.dto.UploadPartView;
@@ -58,6 +60,7 @@ public class UploadController {
     }
 
     @PostMapping
+    @RateLimit(scope = "UPLOAD_INIT", windowSeconds = 60, maxRequests = 10, keyBy = RateLimitKey.USER)
     public ResponseEntity<ApiResponse<UploadView>> create(
             @RequestHeader(value = "Idempotency-Key", required = false)
             String idempotencyKey,

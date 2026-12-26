@@ -11,30 +11,30 @@ const navGroups = [
   {
     label: '资产输入',
     items: [
-      { to: 'media', label: '素材库', icon: 'media' },
+      { to: 'media', label: '素材库', icon: 'media', featured: false },
     ],
   },
   {
     label: 'AI 创作台',
     items: [
-      { to: 'analysis', label: '视频分析', icon: 'analysis' },
-      { to: 'highlights', label: '高光打点', icon: 'highlights' },
-      { to: 'narration', label: 'AI 解说', icon: 'narration' },
+      { to: 'study', label: '学习工作台', icon: 'study', featured: true },
+      { to: 'narration', label: 'AI 解说', icon: 'narration', featured: false },
+      { to: 'analysis', label: '视频分析', icon: 'analysis', featured: false },
     ],
   },
   {
     label: '成片交付',
     items: [
-      { to: 'artifacts', label: '成果库', icon: 'artifacts' },
+      { to: 'artifacts', label: '成果库', icon: 'artifacts', featured: false },
     ],
   },
 ] as const
 
 const mobileLinks = [
   { to: 'media', label: '素材库' },
-  { to: 'analysis', label: '视频分析' },
-  { to: 'highlights', label: '高光打点' },
+  { to: 'study', label: '学习台' },
   { to: 'narration', label: 'AI 解说' },
+  { to: 'analysis', label: '分析' },
   { to: 'artifacts', label: '成果库' },
 ] as const
 
@@ -180,7 +180,7 @@ onUnmounted(() => {
                 v-for="link in group.items"
                 :key="link.to"
                 :to="{ name: link.to }"
-                class="nav-link"
+                :class="['nav-link', { featured: link.featured }]"
               >
                 <span class="nav-link-main">
                   <svg
@@ -198,6 +198,20 @@ onUnmounted(() => {
                     <path d="M7 4v16M17 4v16M2 9h5M17 9h5M2 15h5M17 15h5" />
                   </svg>
                   <svg
+                    v-else-if="link.icon === 'study'"
+                    class="nav-icon"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H9a3 3 0 0 1 3 3v14a2 2 0 0 0-2-2H4.5A2.5 2.5 0 0 1 2 15.5Z" />
+                    <path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H15a3 3 0 0 0-3 3v14a2 2 0 0 1 2-2h5.5a2.5 2.5 0 0 0 2.5-2.5Z" />
+                  </svg>
+                  <svg
                     v-else-if="link.icon === 'analysis'"
                     class="nav-icon"
                     viewBox="0 0 24 24"
@@ -210,19 +224,6 @@ onUnmounted(() => {
                   >
                     <circle cx="11" cy="11" r="6" />
                     <path d="M15.5 15.5 21 21" />
-                  </svg>
-                  <svg
-                    v-else-if="link.icon === 'highlights'"
-                    class="nav-icon"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.8"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M12 3v18M4 9l4 3-4 3M20 9l-4 3 4 3" />
                   </svg>
                   <svg
                     v-else-if="link.icon === 'narration'"
@@ -509,6 +510,16 @@ onUnmounted(() => {
   height: 16px;
   flex: 0 0 16px;
   opacity: 0.84;
+}
+
+.nav-link.featured {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.nav-link.featured .nav-icon {
+  color: var(--amber);
+  opacity: 1;
 }
 
 .nav-link:hover {

@@ -1,5 +1,7 @@
 package com.vedioai.server.narration.worker;
 
+import com.vedioai.server.common.http.ModelRateLimitException;
+
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -10,6 +12,7 @@ import java.util.concurrent.Executor;
 import com.vedioai.server.common.async.ExecutorConfig;
 import com.vedioai.server.common.async.JobLeaseRenewer;
 import com.vedioai.server.common.async.WorkerRunner;
+import com.vedioai.server.common.mq.RetryableJobException;
 import com.vedioai.server.media.service.MediaTranscriptService;
 import com.vedioai.server.narration.config.NarrationProperties;
 import com.vedioai.server.narration.domain.NarrationScriptInput;
@@ -40,6 +43,9 @@ public class NarrationScriptWorker {
     private final JobLeaseRenewer leaseRenewer;
     private final Executor aiIoExecutor;
 
+    @Value("${vedioai.mq.enabled:false}")
+    private boolean mqEnabled;
+
     public NarrationScriptWorker(
             NarrationRepository repository,
             NarrationScriptGenerator generator,
@@ -66,7 +72,7 @@ public class NarrationScriptWorker {
             initialDelayString = "3000")
     public void scheduledRun() {
         workerRunner.dispatch(
-                "narration-script", workerEnabled, aiIoExecutor, this::runOnce);
+                "narration-script", workerEnabled && !mqEnabled, aiIoExecutor, this::runOnce);
     }
 
     public boolean runOnce() {
@@ -74,17 +80,37 @@ public class NarrationScriptWorker {
         if (job == null) {
             return false;
         }
+        return process(job, false);
+    }
+
+    public void runJob(String projectUid, String eventUid) {
+        ProjectJob job = repository.claimProjectByUid(projectUid, eventUid).orElse(null);
+        if (job == null) {
+            return;
+        }
+        process(job, true);
+    }
+
+    private boolean process(ProjectJob job, boolean mqMode) {
         workerRunner.recordQueueWait("narration-script", job.queueWaitMs());
 
         try (JobLeaseRenewer.LeaseHandle ignored = leaseRenewer.register(
                 "narration-script:" + job.id(),
                 () -> repository.renewProjectLease(job.id(), job.fenceToken(), 900))) {
             AnalysisContext context = resolveContext(job.ownerId(), job.mediaId());
-            List<NarrationSegment> generated = generator.generate(new NarrationScriptInput(
-                    job.displayName(),
-                    job.durationMs(),
-                    context.transcript(),
-                    context.summary()));
+            List<NarrationSegment> generated;
+            try {
+                generated = generator.generate(new NarrationScriptInput(
+                        job.displayName(),
+                        job.durationMs(),
+                        context.transcript(),
+                        context.summary()));
+            } catch (RuntimeException exception) {
+                if (mqMode && ModelRateLimitException.isRateLimit(exception)) {
+                    throw new RetryableJobException("解说脚本 AI 调用暂时失败", exception, job.fenceToken());
+                }
+                throw exception;
+            }
             List<NarrationSegment> normalized = normalize(generated, job.durationMs());
             if (normalized.isEmpty()) {
                 throw new IllegalStateException("脚本没有有效分段");
@@ -94,6 +120,8 @@ public class NarrationScriptWorker {
             log.info("narration_script_generated projectId={} segments={} source={}",
                     job.projectUid(), normalized.size(), generator.source());
             return true;
+        } catch (RetryableJobException exception) {
+            throw exception;
         } catch (Exception exception) {
             repository.failScript(job, failureMessage(exception));
             log.warn("narration_script_failed projectId={} type={}",

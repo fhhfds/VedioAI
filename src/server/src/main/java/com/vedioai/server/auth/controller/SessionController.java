@@ -12,6 +12,9 @@ import com.vedioai.server.auth.service.SessionLoginService;
 import com.vedioai.server.common.api.ApiResponse;
 import com.vedioai.server.common.identity.CurrentActor;
 import com.vedioai.server.common.identity.CurrentActorProvider;
+import com.vedioai.server.common.ratelimit.RateLimit;
+import com.vedioai.server.common.ratelimit.RateLimitKey;
+import com.vedioai.server.common.ratelimit.RateLimits;
 import com.vedioai.server.common.web.RequestMetadata;
 import com.vedioai.server.common.web.TraceIdFilter;
 import jakarta.servlet.http.HttpServletRequest;
@@ -66,6 +69,10 @@ public class SessionController {
     }
 
     @PostMapping("/login")
+    @RateLimits({
+            @RateLimit(scope = "LOGIN_IP", windowSeconds = 60, maxRequests = 20, keyBy = RateLimitKey.IP),
+            @RateLimit(scope = "LOGIN_EMAIL", windowSeconds = 300, maxRequests = 10, keyBy = RateLimitKey.EMAIL)
+    })
     public ApiResponse<AuthStateResponse> login(
             @Valid @RequestBody LoginRequest body,
             HttpServletRequest request,

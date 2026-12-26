@@ -21,6 +21,13 @@ import {
   type MediaStatus,
   type MediaSummary,
 } from '@/api/media'
+import {
+  createStudyWorkspace,
+  fetchStudyWorkspace,
+  fetchStudyWorkspaces,
+  updateStudyWorkspace,
+  type StudyWorkspaceSummary,
+} from '@/api/study'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import UploadDialog from '@/components/media/UploadDialog.vue'
 import { useTasksStore } from '@/stores/tasks'
@@ -85,6 +92,19 @@ const deleteDialogOpen = ref(false)
 const deleteBusy = ref(false)
 const deleteDialogError = ref('')
 
+// Add to course dialog state
+const courseTarget = ref<{ mediaId: string; displayName: string } | null>(null)
+const courseDialogOpen = ref(false)
+const courseWorkspaces = ref<StudyWorkspaceSummary[]>([])
+const courseLoading = ref(false)
+const courseMode = ref<'existing' | 'create'>('existing')
+const selectedCourseId = ref('')
+const newCourseName = ref('')
+const newCourseCategory = ref('')
+const courseBusy = ref(false)
+const courseError = ref('')
+const courseAddedResult = ref<{ workspaceId: string; name: string; alreadyIn: boolean } | null>(null)
+
 let loadSequence = 0
 let detailSequence = 0
 let ticketSequence = 0
@@ -104,6 +124,10 @@ const emptyStateTitle = computed(() => {
 })
 
 function onGlobalKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && courseDialogOpen.value) {
+    closeCourseDialog()
+    return
+  }
   if (event.key === 'Escape' && selectedId.value && !deleteDialogOpen.value) {
     closeDetail()
   }
@@ -374,9 +398,109 @@ async function onUploaded() {
   await load()
 }
 
-function jumpToWorkflow(mediaId: string, target: 'highlights' | 'narration') {
+function jumpToNarration(mediaId: string) {
   closeDetail()
-  void router.push({ name: target, query: { mediaId } })
+  void router.push({ name: 'narration', query: { mediaId } })
+}
+
+async function openCourseDialog(item: { mediaId: string; displayName: string }) {
+  courseTarget.value = item
+  courseDialogOpen.value = true
+  courseError.value = ''
+  courseAddedResult.value = null
+  newCourseName.value = ''
+  newCourseCategory.value = ''
+  courseLoading.value = true
+  try {
+    const res = await fetchStudyWorkspaces()
+    courseWorkspaces.value = res.items
+    if (res.items.length > 0) {
+      courseMode.value = 'existing'
+      selectedCourseId.value = res.items[0]!.workspaceId
+    } else {
+      courseMode.value = 'create'
+      selectedCourseId.value = ''
+    }
+  } catch (error) {
+    courseWorkspaces.value = []
+    courseMode.value = 'create'
+    courseError.value = error instanceof AuthApiError ? error.message : '无法加载已有课程'
+  } finally {
+    courseLoading.value = false
+  }
+}
+
+function closeCourseDialog() {
+  if (courseBusy.value) return
+  courseDialogOpen.value = false
+  courseTarget.value = null
+  courseError.value = ''
+  courseAddedResult.value = null
+}
+
+async function submitAddToCourse() {
+  const target = courseTarget.value
+  if (!target || courseBusy.value) return
+
+  courseBusy.value = true
+  courseError.value = ''
+  try {
+    if (courseMode.value === 'existing') {
+      if (!selectedCourseId.value) {
+        courseError.value = '请选择课程'
+        return
+      }
+      const detail = await fetchStudyWorkspace(selectedCourseId.value)
+      const orderedIds = [...detail.members]
+        .sort((a, b) => a.sortOrder - b.sortOrder)
+        .map((m) => m.mediaId)
+      if (orderedIds.includes(target.mediaId)) {
+        courseAddedResult.value = {
+          workspaceId: detail.workspaceId,
+          name: detail.name,
+          alreadyIn: true,
+        }
+        return
+      }
+      const updated = await updateStudyWorkspace(detail.workspaceId, {
+        name: detail.name,
+        category: detail.category ?? undefined,
+        mediaIds: [...orderedIds, target.mediaId],
+        expectedVersion: detail.version,
+      })
+      courseAddedResult.value = {
+        workspaceId: updated.workspaceId,
+        name: updated.name,
+        alreadyIn: false,
+      }
+    } else {
+      const name = newCourseName.value.trim()
+      if (!name) {
+        courseError.value = '请输入课程名称'
+        return
+      }
+      const created = await createStudyWorkspace({
+        name,
+        category: newCourseCategory.value.trim() || undefined,
+        mediaIds: [target.mediaId],
+      })
+      courseAddedResult.value = {
+        workspaceId: created.workspaceId,
+        name: created.name,
+        alreadyIn: false,
+      }
+    }
+  } catch (error) {
+    courseError.value = error instanceof AuthApiError ? error.message : '加入课程失败'
+  } finally {
+    courseBusy.value = false
+  }
+}
+
+function goToStudyWorkspace(workspaceId: string) {
+  courseDialogOpen.value = false
+  closeDetail()
+  void router.push({ name: 'study', query: { workspaceId } })
 }
 
 async function openDetail(item: MediaSummary) {
@@ -779,16 +903,17 @@ function coverTone(id: string, status: MediaStatus) {
             </svg>
           </div>
 
-          <div v-if="item.status === 'READY' && view === 'grid'" class="cover-actions">
+          <div v-if="view === 'grid'" class="cover-actions">
             <button
               type="button"
               class="cover-chip amber"
-              @click.stop="jumpToWorkflow(item.mediaId, 'highlights')"
-            >高光打点</button>
+              @click.stop="openCourseDialog(item)"
+            >加入课程</button>
             <button
+              v-if="item.status === 'READY'"
               type="button"
               class="cover-chip"
-              @click.stop="jumpToWorkflow(item.mediaId, 'narration')"
+              @click.stop="jumpToNarration(item.mediaId)"
             >AI 解说</button>
           </div>
 
@@ -845,16 +970,17 @@ function coverTone(id: string, status: MediaStatus) {
           </div>
         </div>
 
-        <div v-if="view === 'list' && item.status === 'READY'" class="list-quick-actions">
+        <div v-if="view === 'list'" class="list-quick-actions">
           <button
             type="button"
             class="btn-ghost list-chip"
-            @click.stop="jumpToWorkflow(item.mediaId, 'highlights')"
-          >高光打点</button>
+            @click.stop="openCourseDialog(item)"
+          >加入课程</button>
           <button
+            v-if="item.status === 'READY'"
             type="button"
             class="btn-ghost list-chip"
-            @click.stop="jumpToWorkflow(item.mediaId, 'narration')"
+            @click.stop="jumpToNarration(item.mediaId)"
           >AI 解说</button>
         </div>
       </article>
@@ -940,16 +1066,17 @@ function coverTone(id: string, status: MediaStatus) {
                 <p v-if="folderActionError" class="auth-message auth-field-error" role="alert">{{ folderActionError }}</p>
               </section>
 
-              <div v-if="detail.status === 'READY'" class="inspector-handoff">
+              <div class="inspector-handoff">
                 <button
                   type="button"
                   class="primary"
-                  @click="jumpToWorkflow(detail.mediaId, 'highlights')"
-                >高光打点 →</button>
+                  @click="openCourseDialog(detail)"
+                >加入课程</button>
                 <button
+                  v-if="detail.status === 'READY'"
                   type="button"
                   class="btn-ghost"
-                  @click="jumpToWorkflow(detail.mediaId, 'narration')"
+                  @click="jumpToNarration(detail.mediaId)"
                 >AI 解说 →</button>
               </div>
 
@@ -1040,6 +1167,102 @@ function coverTone(id: string, status: MediaStatus) {
               {{ folderDialogBusy ? '处理中…' : folderDialogMode === 'create' ? '创建' : '保存' }}
             </button>
           </div>
+        </section>
+      </div>
+    </Transition>
+  </Teleport>
+
+  <Teleport to="body">
+    <Transition name="confirm">
+      <div v-if="courseDialogOpen" class="folder-dialog-backdrop" @mousedown.self="closeCourseDialog">
+        <section class="folder-dialog course-dialog" role="dialog" aria-modal="true" aria-labelledby="course-dialog-title">
+          <h2 id="course-dialog-title">加入课程</h2>
+          <p v-if="courseTarget" class="course-target-name" :title="courseTarget.displayName">
+            {{ courseTarget.displayName }}
+          </p>
+
+          <template v-if="courseAddedResult">
+            <p class="course-success">
+              {{ courseAddedResult.alreadyIn ? `已在「${courseAddedResult.name}」中` : `已加入「${courseAddedResult.name}」` }}
+            </p>
+            <div class="folder-dialog-actions">
+              <button class="btn-ghost" type="button" @click="closeCourseDialog">完成</button>
+              <button class="primary" type="button" @click="goToStudyWorkspace(courseAddedResult.workspaceId)">
+                进入学习工作台
+              </button>
+            </div>
+          </template>
+
+          <template v-else>
+            <div class="segmented course-mode-tabs" role="tablist">
+              <button
+                type="button"
+                class="seg-btn"
+                :class="{ active: courseMode === 'existing' }"
+                :disabled="courseBusy"
+                @click="courseMode = 'existing'; courseError = ''"
+              >已有课程</button>
+              <button
+                type="button"
+                class="seg-btn"
+                :class="{ active: courseMode === 'create' }"
+                :disabled="courseBusy"
+                @click="courseMode = 'create'; courseError = ''"
+              >新建课程</button>
+            </div>
+
+            <div v-if="courseMode === 'existing'" class="course-field">
+              <p v-if="courseLoading" class="course-hint">加载中…</p>
+              <p v-else-if="courseWorkspaces.length === 0" class="course-hint">暂无课程</p>
+              <label v-else class="course-label">
+                <span>选择课程</span>
+                <select v-model="selectedCourseId" class="course-select" :disabled="courseBusy">
+                  <option v-for="ws in courseWorkspaces" :key="ws.workspaceId" :value="ws.workspaceId">
+                    {{ ws.name }}（{{ ws.mediaCount }} 个视频）
+                  </option>
+                </select>
+              </label>
+            </div>
+
+            <div v-else class="course-field">
+              <label class="course-label">
+                <span>课程名称</span>
+                <input
+                  v-model="newCourseName"
+                  class="folder-name-input"
+                  type="text"
+                  maxlength="80"
+                  placeholder="输入新课程名称"
+                  :disabled="courseBusy"
+                  @keydown.enter.prevent="submitAddToCourse"
+                >
+              </label>
+              <label class="course-label">
+                <span>分类（可选）</span>
+                <input
+                  v-model="newCourseCategory"
+                  class="folder-name-input"
+                  type="text"
+                  maxlength="40"
+                  placeholder="例如：计算机"
+                  :disabled="courseBusy"
+                  @keydown.enter.prevent="submitAddToCourse"
+                >
+              </label>
+            </div>
+
+            <p v-if="courseError" class="folder-dialog-error" role="alert">{{ courseError }}</p>
+
+            <div class="folder-dialog-actions">
+              <button class="btn-ghost" type="button" :disabled="courseBusy" @click="closeCourseDialog">取消</button>
+              <button
+                class="primary"
+                type="button"
+                :disabled="courseBusy || (courseMode === 'existing' && courseWorkspaces.length === 0)"
+                @click="submitAddToCourse"
+              >{{ courseBusy ? '处理中…' : courseMode === 'create' ? '创建并加入' : '确认加入' }}</button>
+            </div>
+          </template>
         </section>
       </div>
     </Transition>
@@ -2070,6 +2293,69 @@ function coverTone(id: string, status: MediaStatus) {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+.course-dialog {
+  width: min(100%, 420px);
+}
+
+.course-target-name {
+  margin: -6px 0 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.course-mode-tabs {
+  width: fit-content;
+}
+
+.course-field {
+  display: grid;
+  gap: 10px;
+}
+
+.course-label {
+  display: grid;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 550;
+}
+
+.course-select {
+  height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--inset);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.course-select:focus {
+  border-color: var(--amber);
+  outline: none;
+}
+
+.course-hint {
+  margin: 4px 0;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.course-success {
+  margin: 4px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--ok-line);
+  border-radius: 9px;
+  background: var(--ok-soft);
+  color: var(--ok);
+  font-size: 13px;
+  font-weight: 560;
 }
 
 .confirm-enter-active,

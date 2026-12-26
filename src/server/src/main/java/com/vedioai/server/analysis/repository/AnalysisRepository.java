@@ -115,8 +115,21 @@ public class AnalysisRepository {
 
     @Transactional
     public Optional<AnalysisJob> claimNext() {
-        List<AnalysisJob> rows = jdbcTemplate.query(
-                """
+        return claim(null, null);
+    }
+
+    @Transactional
+    public Optional<AnalysisJob> claimByUid(String runUid, String eventUid) {
+        return claim(runUid, eventUid);
+    }
+
+    private Optional<AnalysisJob> claim(String runUid, String eventUid) {
+        String uidCondition = runUid == null ? "" : " AND r.run_uid = ?";
+        if (eventUid != null) {
+            uidCondition += " AND r.status = 'QUEUED' AND (r.mq_event_uid IS NULL OR r.mq_event_uid = ?)";
+        }
+        Object[] claimArgs = eventUid == null ? new Object[] { runUid } : new Object[] { runUid, eventUid };
+        String sql = """
                 SELECT r.id, r.run_uid, r.owner_id, r.media_id, r.goal, r.model,
                        r.attempt_no, r.max_attempts, r.fence_token,
                        TIMESTAMPDIFF(MICROSECOND, r.created_at, UTC_TIMESTAMP(3)) DIV 1000
@@ -126,14 +139,17 @@ public class AnalysisRepository {
                 FROM analysis_run r
                 JOIN media m ON m.id = r.media_id
                 LEFT JOIN file_asset fa ON fa.id = m.file_asset_id
-                WHERE (r.status = 'QUEUED'
-                       AND (r.lease_until IS NULL OR r.lease_until < UTC_TIMESTAMP(3)))
-                   OR (r.status = 'RUNNING' AND r.lease_until < UTC_TIMESTAMP(3))
+                WHERE ((r.status = 'QUEUED'
+                       AND ((r.lease_until IS NULL OR r.lease_until < UTC_TIMESTAMP(3)) AND COALESCE(r.next_attempt_at <= UTC_TIMESTAMP(3), TRUE)))
+                   OR (r.status = 'RUNNING' AND r.mq_event_uid IS NULL AND r.lease_until < UTC_TIMESTAMP(3)))
+                """ + uidCondition + """
                 ORDER BY r.id
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED
-                """,
-                (rs, rowNum) -> job(rs));
+                """;
+        List<AnalysisJob> rows = runUid == null
+                ? jdbcTemplate.query(sql, (rs, rowNum) -> job(rs))
+                : jdbcTemplate.query(sql, (rs, rowNum) -> job(rs), claimArgs);
         if (rows.isEmpty()) {
             return Optional.empty();
         }

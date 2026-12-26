@@ -183,8 +183,21 @@ public class NarrationRepository {
 
     @Transactional
     public Optional<ProjectJob> claimProject() {
-        List<ProjectJob> rows = jdbcTemplate.query(
-                """
+        return claimProject(null, null);
+    }
+
+    @Transactional
+    public Optional<ProjectJob> claimProjectByUid(String projectUid, String eventUid) {
+        return claimProject(projectUid, eventUid);
+    }
+
+    private Optional<ProjectJob> claimProject(String projectUid, String eventUid) {
+        String uidCondition = projectUid == null ? "" : " AND p.project_uid = ?";
+        if (eventUid != null) {
+            uidCondition += " AND p.status = 'QUEUED' AND (p.mq_event_uid IS NULL OR p.mq_event_uid = ?)";
+        }
+        Object[] claimArgs = eventUid == null ? new Object[] { projectUid } : new Object[] { projectUid, eventUid };
+        String sql = """
                 SELECT p.id, p.project_uid, p.owner_id, p.media_id, p.status,
                        p.revision, p.voice, p.speed, p.ducking_db,
                        p.attempt_no, p.max_attempts, p.fence_token,
@@ -193,13 +206,16 @@ public class NarrationRepository {
                        m.media_uid, m.display_name, m.duration_ms
                 FROM narration_project p
                 JOIN media m ON m.id = p.media_id
-                WHERE p.status = 'QUEUED'
-                   OR (p.status = 'GENERATING' AND p.lease_until < UTC_TIMESTAMP(3))
+                WHERE ((p.status = 'QUEUED') AND COALESCE(p.next_attempt_at <= UTC_TIMESTAMP(3), TRUE)
+                   OR (p.status = 'GENERATING' AND p.mq_event_uid IS NULL AND p.lease_until < UTC_TIMESTAMP(3)))
+                """ + uidCondition + """
                 ORDER BY p.id
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED
-                """,
-                (rs, rowNum) -> new ProjectJob(
+                """;
+        java.util.function.Function<java.sql.ResultSet, ProjectJob> mapper = rs -> {
+            try {
+                return new ProjectJob(
                         rs.getLong("id"),
                         rs.getString("project_uid"),
                         rs.getString("owner_id"),
@@ -215,7 +231,14 @@ public class NarrationRepository {
                         rs.getString("media_uid"),
                         rs.getString("display_name"),
                         rs.getLong("duration_ms"),
-                        rs.getLong("queue_wait_ms")));
+                        rs.getLong("queue_wait_ms"));
+            } catch (SQLException exception) {
+                throw new IllegalStateException(exception);
+            }
+        };
+        List<ProjectJob> rows = projectUid == null
+                ? jdbcTemplate.query(sql, (rs, rowNum) -> mapper.apply(rs))
+                : jdbcTemplate.query(sql, (rs, rowNum) -> mapper.apply(rs), claimArgs);
         if (rows.isEmpty()) {
             return Optional.empty();
         }
@@ -543,8 +566,21 @@ public class NarrationRepository {
 
     @Transactional
     public Optional<RenderJob> claimRender() {
-        List<RenderJob> rows = jdbcTemplate.query(
-                """
+        return claimRender(null, null);
+    }
+
+    @Transactional
+    public Optional<RenderJob> claimRenderByUid(String renderUid, String eventUid) {
+        return claimRender(renderUid, eventUid);
+    }
+
+    private Optional<RenderJob> claimRender(String renderUid, String eventUid) {
+        String uidCondition = renderUid == null ? "" : " AND r.render_uid = ?";
+        if (eventUid != null) {
+            uidCondition += " AND r.status = 'QUEUED' AND (r.mq_event_uid IS NULL OR r.mq_event_uid = ?)";
+        }
+        Object[] claimArgs = eventUid == null ? new Object[] { renderUid } : new Object[] { renderUid, eventUid };
+        String sql = """
                 SELECT r.id, r.render_uid, r.owner_id, r.project_id, r.media_id,
                        r.project_revision, r.segment_count, r.snapshot_json,
                        r.attempt_no, r.max_attempts, r.fence_token,
@@ -555,14 +591,17 @@ public class NarrationRepository {
                 FROM narration_render r
                 JOIN media m ON m.id = r.media_id
                 LEFT JOIN file_asset fa ON fa.id = m.file_asset_id
-                WHERE (r.status = 'QUEUED'
-                       AND (r.lease_until IS NULL OR r.lease_until < UTC_TIMESTAMP(3)))
-                   OR (r.status = 'RUNNING' AND r.lease_until < UTC_TIMESTAMP(3))
+                WHERE ((r.status = 'QUEUED'
+                       AND ((r.lease_until IS NULL OR r.lease_until < UTC_TIMESTAMP(3)) AND COALESCE(r.next_attempt_at <= UTC_TIMESTAMP(3), TRUE)))
+                   OR (r.status = 'RUNNING' AND r.mq_event_uid IS NULL AND r.lease_until < UTC_TIMESTAMP(3)))
+                """ + uidCondition + """
                 ORDER BY r.id
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED
-                """,
-                (rs, rowNum) -> new RenderJob(
+                """;
+        java.util.function.Function<java.sql.ResultSet, RenderJob> mapper = rs -> {
+            try {
+                return new RenderJob(
                         rs.getLong("id"),
                         rs.getString("render_uid"),
                         rs.getString("owner_id"),
@@ -580,7 +619,14 @@ public class NarrationRepository {
                         rs.getString("media_status"),
                         rs.getString("object_key"),
                         rs.getString("audio_codec"),
-                        rs.getLong("queue_wait_ms")));
+                        rs.getLong("queue_wait_ms"));
+            } catch (SQLException exception) {
+                throw new IllegalStateException(exception);
+            }
+        };
+        List<RenderJob> rows = renderUid == null
+                ? jdbcTemplate.query(sql, (rs, rowNum) -> mapper.apply(rs))
+                : jdbcTemplate.query(sql, (rs, rowNum) -> mapper.apply(rs), claimArgs);
         if (rows.isEmpty()) {
             return Optional.empty();
         }
@@ -681,6 +727,7 @@ public class NarrationRepository {
                     lease_owner = NULL, lease_until = NULL,
                     updated_at = UTC_TIMESTAMP(3)
                 WHERE id = ? AND fence_token = ? AND status = 'RUNNING'
+                  AND lease_until > UTC_TIMESTAMP(3)
                 """,
                 objectKey,
                 sizeBytes,

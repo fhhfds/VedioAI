@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.vedioai.server.artifact.service.ArtifactService;
+import com.vedioai.server.narration.service.NarrationService;
 import com.vedioai.server.common.async.JobLeaseRenewer;
 import com.vedioai.server.common.async.WorkerRunner;
 import com.vedioai.server.common.media.ProcessRunner;
@@ -68,7 +68,7 @@ class NarrationRenderWorkerParallelTest {
                     delayedTts,
                     properties,
                     mock(FileStore.class),
-                    mock(ArtifactService.class),
+                    mock(NarrationService.class),
                     new ObjectMapper(),
                     mock(ProcessRunner.class),
                     false,
@@ -137,7 +137,7 @@ class NarrationRenderWorkerParallelTest {
                     slowTts,
                     properties,
                     mock(FileStore.class),
-                    mock(ArtifactService.class),
+                    mock(NarrationService.class),
                     new ObjectMapper(),
                     mock(ProcessRunner.class),
                     false,
@@ -188,7 +188,7 @@ class NarrationRenderWorkerParallelTest {
                     failingTts,
                     properties,
                     mock(FileStore.class),
-                    mock(ArtifactService.class),
+                    mock(NarrationService.class),
                     new ObjectMapper(),
                     mock(ProcessRunner.class),
                     false,

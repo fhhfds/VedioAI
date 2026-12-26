@@ -1,5 +1,7 @@
 package com.vedioai.server.narration.generator;
 
+import com.vedioai.server.common.http.ModelRateLimitException;
+
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -106,6 +108,7 @@ public class OpenAiNarrationScriptGenerator implements NarrationScriptGenerator 
                 .build();
         HttpResponse<String> response = httpClient.send(
                 "llm-narration", request, HttpResponse.BodyHandlers.ofString());
+        ModelRateLimitException.check(response.statusCode());
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             throw new IllegalStateException("AI 服务返回 HTTP " + response.statusCode());
         }

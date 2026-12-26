@@ -15,6 +15,11 @@ import com.vedioai.server.analysis.dto.AnalysisMessageView;
 import com.vedioai.server.analysis.dto.AnalysisRunView;
 import com.vedioai.server.analysis.dto.AnalysisSummaryView;
 import com.vedioai.server.analysis.exception.AnalysisApiException;
+import com.vedioai.server.common.cache.CacheKeys;
+import com.vedioai.server.common.cache.LogicalCache;
+import com.vedioai.server.common.mq.MqJobTypes;
+import com.vedioai.server.common.mq.MqRoutes;
+import com.vedioai.server.common.mq.OutboxService;
 import com.vedioai.server.analysis.repository.AnalysisRepository;
 import com.vedioai.server.analysis.repository.AnalysisRepository.MediaSource;
 import com.vedioai.server.analysis.repository.AnalysisRepository.MessageRow;
@@ -23,6 +28,7 @@ import com.vedioai.server.analysis.repository.AnalysisRepository.RunSummaryRow;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class AnalysisService {
@@ -31,19 +37,26 @@ public class AnalysisService {
     private final AnalysisProvider provider;
     private final AnalysisProperties properties;
     private final ObjectMapper objectMapper;
+    private final LogicalCache logicalCache;
+    private final OutboxService outboxService;
 
     public AnalysisService(
             AnalysisRepository repository,
             AnalysisProvider provider,
             AnalysisProperties properties,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            LogicalCache logicalCache,
+            OutboxService outboxService) {
 
         this.repository = repository;
         this.provider = provider;
         this.properties = properties;
         this.objectMapper = objectMapper;
+        this.logicalCache = logicalCache;
+        this.outboxService = outboxService;
     }
 
+    @Transactional
     public AnalysisRunView create(
             String ownerId,
             String mediaId,
@@ -67,6 +80,7 @@ public class AnalysisService {
 
         String runUid = "ana_" + UUID.randomUUID().toString().replace("-", "");
         repository.insertRun(runUid, ownerId, media.id(), normalizedGoal, selectedModel);
+        outboxService.enqueue(MqRoutes.AI_ANALYSIS, MqJobTypes.ANALYSIS, runUid);
         return view(repository.findRun(ownerId, runUid).orElseThrow());
     }
 
@@ -84,10 +98,12 @@ public class AnalysisService {
     }
 
     public AnalysisRunView get(String ownerId, String analysisId) {
-        RunRow run = repository.findRun(ownerId, analysisId)
+        return logicalCache.get(
+                        CacheKeys.analysisRun(ownerId, analysisId),
+                        AnalysisRunView.class,
+                        () -> repository.findRun(ownerId, analysisId).map(this::view))
                 .orElseThrow(() -> new AnalysisApiException(
                         HttpStatus.NOT_FOUND, "RESOURCE_NOT_FOUND", "分析任务不存在"));
-        return view(run);
     }
 
     public AnalysisAnswerView ask(String ownerId, String analysisId, String question) {
@@ -121,6 +137,7 @@ public class AnalysisService {
         repository.insertMessage(run.id(), "USER", normalizedQuestion, null);
         repository.insertMessage(
                 run.id(), "ASSISTANT", answer.content(), writeJson(answer.evidence()));
+        logicalCache.evict(CacheKeys.analysisRun(ownerId, analysisId));
         return new AnalysisAnswerView(answer.content(), answer.evidence());
     }
 

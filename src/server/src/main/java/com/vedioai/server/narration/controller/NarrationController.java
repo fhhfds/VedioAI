@@ -7,6 +7,9 @@ import java.util.List;
 import com.vedioai.server.common.api.ApiResponse;
 import com.vedioai.server.common.identity.CurrentActor;
 import com.vedioai.server.common.identity.CurrentActorProvider;
+import com.vedioai.server.common.idempotency.Idempotent;
+import com.vedioai.server.common.ratelimit.RateLimit;
+import com.vedioai.server.common.ratelimit.RateLimitKey;
 import com.vedioai.server.common.web.TraceIdFilter;
 import com.vedioai.server.media.storage.FileStore;
 import com.vedioai.server.narration.domain.NarrationSegment;
@@ -124,6 +127,8 @@ public class NarrationController {
     }
 
     @PostMapping("/{projectId}/generate")
+    @RateLimit(scope = "AI_NARRATION_SCRIPT", windowSeconds = 60, maxRequests = 15, keyBy = RateLimitKey.USER)
+    @Idempotent(operation = "NARRATION_SCRIPT")
     public ResponseEntity<ApiResponse<NarrationProjectView>> generate(
             @PathVariable @Size(min = 1, max = 128) String projectId,
             HttpServletRequest request,
@@ -138,6 +143,7 @@ public class NarrationController {
     }
 
     @PostMapping("/{projectId}/segments/{segmentId}/preview")
+    @RateLimit(scope = "TTS_PREVIEW", windowSeconds = 60, maxRequests = 15, keyBy = RateLimitKey.USER)
     public ResponseEntity<byte[]> preview(
             @PathVariable @Size(min = 1, max = 128) String projectId,
             @PathVariable @Size(min = 1, max = 128) String segmentId,
@@ -214,6 +220,8 @@ public class NarrationController {
     }
 
     @PostMapping("/{projectId}/renders")
+    @RateLimit(scope = "TTS_NARRATION_RENDER", windowSeconds = 60, maxRequests = 15, keyBy = RateLimitKey.USER)
+    @Idempotent(operation = "NARRATION_RENDER")
     public ResponseEntity<ApiResponse<NarrationRenderView>> createRender(
             @PathVariable @Size(min = 1, max = 128) String projectId,
             @Valid @RequestBody RenderRequest body,

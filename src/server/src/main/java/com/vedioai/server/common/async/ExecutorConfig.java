@@ -92,6 +92,18 @@ public class ExecutorConfig {
         return executor;
     }
 
+    @Bean(name = "mqDispatchExecutor")
+    public ThreadPoolTaskExecutor mqDispatchExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(2);
+        executor.setMaxPoolSize(2);
+        executor.setQueueCapacity(64);
+        executor.setThreadNamePrefix("mq-dispatch-");
+        executor.setTaskDecorator(mdcTaskDecorator());
+        executor.setAwaitTerminationSeconds(15);
+        return executor;
+    }
+
     public static TaskDecorator mdcTaskDecorator() {
         return runnable -> {
             Map<String, String> captured = MDC.getCopyOfContextMap();

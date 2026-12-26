@@ -19,7 +19,7 @@ type Filter = 'ALL' | ArtifactKind
 
 const filters: { value: Filter; label: string }[] = [
   { value: 'ALL', label: '全部' },
-  { value: 'HIGHLIGHT_ZIP', label: '高光成片' },
+  { value: 'HIGHLIGHT_ZIP', label: '历史高光' },
   { value: 'NARRATION_MP4', label: 'AI 解说' },
   { value: 'SUBTITLE', label: '字幕包' },
 ]
@@ -408,7 +408,6 @@ function formatTime(value: string) {
       <h2>暂无已导出成果</h2>
       <div class="empty-actions">
         <RouterLink class="primary" :to="{ name: 'media' }">前往素材库</RouterLink>
-        <RouterLink class="btn-ghost" :to="{ name: 'highlights' }">前往高光打点</RouterLink>
       </div>
     </section>
 

@@ -1,5 +1,7 @@
 package com.vedioai.server.narration.worker;
 
+import com.vedioai.server.common.http.ModelRateLimitException;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -20,11 +22,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.vedioai.server.artifact.service.ArtifactService;
+import com.vedioai.server.narration.service.NarrationService;
 import com.vedioai.server.common.async.ExecutorConfig;
 import com.vedioai.server.common.async.JobLeaseRenewer;
 import com.vedioai.server.common.async.WorkerRunner;
 import com.vedioai.server.common.media.ProcessRunner;
+import com.vedioai.server.common.mq.RetryableJobException;
 import com.vedioai.server.media.storage.FileStore;
 import com.vedioai.server.narration.config.NarrationProperties;
 import com.vedioai.server.narration.domain.NarrationSegment;
@@ -49,7 +52,7 @@ public class NarrationRenderWorker {
     private final NarrationTts tts;
     private final NarrationProperties properties;
     private final FileStore fileStore;
-    private final ArtifactService artifactService;
+    private final NarrationService narrationService;
     private final ObjectMapper objectMapper;
     private final ProcessRunner processRunner;
     private final boolean workerEnabled;
@@ -58,12 +61,15 @@ public class NarrationRenderWorker {
     private final Executor ffmpegExecutor;
     private final Executor aiIoExecutor;
 
+    @Value("${vedioai.mq.enabled:false}")
+    private boolean mqEnabled;
+
     public NarrationRenderWorker(
             NarrationRepository repository,
             NarrationTts tts,
             NarrationProperties properties,
             FileStore fileStore,
-            ArtifactService artifactService,
+            NarrationService narrationService,
             ObjectMapper objectMapper,
             ProcessRunner processRunner,
             @Value("${vedioai.narration.worker-enabled:true}") boolean workerEnabled,
@@ -76,7 +82,7 @@ public class NarrationRenderWorker {
         this.tts = tts;
         this.properties = properties;
         this.fileStore = fileStore;
-        this.artifactService = artifactService;
+        this.narrationService = narrationService;
         this.objectMapper = objectMapper;
         this.processRunner = processRunner;
         this.workerEnabled = workerEnabled;
@@ -92,7 +98,7 @@ public class NarrationRenderWorker {
             initialDelayString = "3000")
     public void scheduledRun() {
         workerRunner.dispatch(
-                "narration-render", workerEnabled, ffmpegExecutor, this::runOnce);
+                "narration-render", workerEnabled && !mqEnabled, ffmpegExecutor, this::runOnce);
     }
 
     public boolean runOnce() {
@@ -100,6 +106,18 @@ public class NarrationRenderWorker {
         if (job == null) {
             return false;
         }
+        return process(job, false);
+    }
+
+    public void runJob(String renderUid, String eventUid) {
+        RenderJob job = repository.claimRenderByUid(renderUid, eventUid).orElse(null);
+        if (job == null) {
+            return;
+        }
+        process(job, true);
+    }
+
+    private boolean process(RenderJob job, boolean mqMode) {
         workerRunner.recordQueueWait("narration-render", job.queueWaitMs());
 
         try (JobLeaseRenewer.LeaseHandle ignored = leaseRenewer.register(
@@ -124,27 +142,25 @@ public class NarrationRenderWorker {
                 Path output = workDir.resolve("narration.mp4");
                 mix(source, voices, snapshot, job.audioCodec(), output);
 
-                String objectKey = "exports/narration/" + job.renderUid() + ".mp4";
+                String objectKey = "exports/narration/" + job.renderUid() + "-" + job.fenceToken() + ".mp4";
                 String fileName = "narration-" + job.mediaUid() + ".mp4";
                 try (var input = Files.newInputStream(output)) {
                     FileStore.StoredObject stored = fileStore.storeExport(
                             objectKey, input, Files.size(output), "video/mp4");
-                    artifactService.register(
-                            job.ownerId(),
-                            job.mediaId(),
-                            "NARRATION_MP4",
-                            "NARRATION_RENDER",
-                            job.renderUid(),
-                            stored.objectKey(),
-                            "video/mp4",
-                            fileName,
-                            stored.sizeBytes());
-                    repository.completeRender(job, stored.objectKey(), stored.sizeBytes(), fileName);
+                    if (!narrationService.completeRenderedArtifact(job, stored, fileName)) {
+                        fileStore.delete(stored.objectKey());
+                        return false;
+                    }
                 }
                 log.info("narration_render_succeeded renderId={} segments={}",
                         job.renderUid(), snapshot.segments().size());
                 return true;
+            } catch (RetryableJobException exception) {
+                throw exception;
             } catch (Exception exception) {
+                if (mqMode && isRetryable(exception)) {
+                    throw new RetryableJobException("解说渲染暂时失败", exception, job.fenceToken());
+                }
                 repository.failRender(job, "RENDER_FAILED", failureMessage(exception));
                 log.warn("narration_render_failed renderId={} type={}",
                         job.renderUid(), exception.getClass().getSimpleName());
@@ -155,6 +171,10 @@ public class NarrationRenderWorker {
                 }
             }
         }
+    }
+
+    private static boolean isRetryable(Exception exception) {
+        return exception instanceof IOException || ModelRateLimitException.isRateLimit(exception);
     }
 
     List<Path> synthesize(Snapshot snapshot, Path workDir) {

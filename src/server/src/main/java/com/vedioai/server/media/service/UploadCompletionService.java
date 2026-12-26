@@ -7,6 +7,9 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
+import com.vedioai.server.common.mq.MqJobTypes;
+import com.vedioai.server.common.mq.MqRoutes;
+import com.vedioai.server.common.mq.OutboxService;
 import com.vedioai.server.media.domain.UploadPartAsset;
 import com.vedioai.server.media.domain.UploadSession;
 import com.vedioai.server.media.dto.UploadCompletionView;
@@ -23,13 +26,16 @@ public class UploadCompletionService {
 
     private final UploadRepository uploadRepository;
     private final MediaIngestRepository mediaIngestRepository;
+    private final OutboxService outboxService;
 
     public UploadCompletionService(
             UploadRepository uploadRepository,
-            MediaIngestRepository mediaIngestRepository) {
+            MediaIngestRepository mediaIngestRepository,
+            OutboxService outboxService) {
 
         this.uploadRepository = uploadRepository;
         this.mediaIngestRepository = mediaIngestRepository;
+        this.outboxService = outboxService;
     }
 
     @Transactional
@@ -79,6 +85,7 @@ public class UploadCompletionService {
                 session.expectedSizeBytes());
         mediaIngestRepository.insertJob(jobUid, ownerId, mediaId, 1);
         mediaIngestRepository.markCompleting(session.id());
+        outboxService.enqueue(MqRoutes.MEDIA_INGEST, MqJobTypes.MEDIA_INGEST, jobUid);
 
         return new Completion(new UploadCompletionView(
                 uploadUid,

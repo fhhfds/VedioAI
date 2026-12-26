@@ -1,5 +1,7 @@
 package com.vedioai.server.narration.tts;
 
+import com.vedioai.server.common.http.ModelRateLimitException;
+
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -55,6 +57,7 @@ public class SiliconFlowNarrationTts implements NarrationTts {
                     .build();
             HttpResponse<byte[]> response = httpClient.send(
                     "tts", request, HttpResponse.BodyHandlers.ofByteArray());
+            ModelRateLimitException.check(response.statusCode());
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 throw new IllegalStateException("TTS 服务返回 HTTP " + response.statusCode());
             }

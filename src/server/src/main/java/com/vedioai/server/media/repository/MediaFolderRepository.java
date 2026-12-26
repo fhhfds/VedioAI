@@ -144,6 +144,16 @@ public class MediaFolderRepository {
                 id);
     }
 
+    public List<String> mediaUidsInFolder(long folderId) {
+        return jdbcTemplate.query(
+                """
+                SELECT media_uid FROM media
+                WHERE folder_id = ? AND status <> 'DELETED' AND deleted_at IS NULL
+                """,
+                (rs, rowNum) -> rs.getString("media_uid"),
+                folderId);
+    }
+
     public int clearFolderFromMedia(long folderId) {
         return jdbcTemplate.update(
                 """

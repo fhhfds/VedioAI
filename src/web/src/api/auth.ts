@@ -161,7 +161,9 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
     throw new AuthApiError(0, 'NETWORK_ERROR', '无法连接后端服务，请确认后端已启动')
   }
 
-  const text = await response.text()
+  const text = await response.text().catch(() => {
+    throw new AuthApiError(0, 'NETWORK_ERROR', '连接已中断，请重试')
+  })
   let payload: unknown = null
   try {
     payload = text ? JSON.parse(text) : null
@@ -183,6 +185,37 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
   }
 
   return (payload as AuthEnvelope<T>)?.data
+}
+
+// Keep the request identity when the server may have committed before the response arrived.
+const pendingTasks = new Map<string, string>()
+
+export async function taskRequest<T>(path: string, init: RequestInit): Promise<T> {
+  const signature = JSON.stringify([path, init.body ?? null])
+  const key = pendingTasks.get(signature) ?? crypto.randomUUID()
+  pendingTasks.set(signature, key)
+  const headers = new Headers(init.headers)
+  headers.set('Idempotency-Key', key)
+  const request = { ...init, headers }
+
+  const forget = () => {
+    if (pendingTasks.get(signature) === key) pendingTasks.delete(signature)
+  }
+
+  try {
+    const result = await apiRequest<T>(path, request)
+    if (result === undefined) {
+      throw new AuthApiError(0, 'NETWORK_ERROR', '未收到任务回执，请重试')
+    }
+    forget()
+    return result
+  } catch (error) {
+    if (error instanceof AuthApiError && error.status >= 400 && error.status < 500
+      && error.status !== 408 && error.status !== 429 && error.code !== 'REQUEST_IN_PROGRESS') {
+      forget()
+    }
+    throw error
+  }
 }
 
 export function fetchAuthPolicy(): Promise<AuthPolicy> {

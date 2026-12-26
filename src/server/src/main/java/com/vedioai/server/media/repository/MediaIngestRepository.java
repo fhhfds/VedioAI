@@ -115,8 +115,21 @@ public class MediaIngestRepository {
 
     @Transactional
     public Optional<MediaIngestJob> claimNext() {
-        List<MediaIngestJob> rows = jdbcTemplate.query(
-                """
+        return claim(null, null);
+    }
+
+    @Transactional
+    public Optional<MediaIngestJob> claimByUid(String jobUid, String eventUid) {
+        return claim(jobUid, eventUid);
+    }
+
+    private Optional<MediaIngestJob> claim(String jobUid, String eventUid) {
+        String uidCondition = jobUid == null ? "" : " AND j.job_uid = ?";
+        if (eventUid != null) {
+            uidCondition += " AND j.status = 'QUEUED' AND (j.mq_event_uid IS NULL OR j.mq_event_uid = ?)";
+        }
+        Object[] claimArgs = eventUid == null ? new Object[] { jobUid } : new Object[] { jobUid, eventUid };
+        String sql = """
                 SELECT j.id, j.job_uid, j.media_id, m.media_uid, j.owner_id,
                        j.input_media_version, j.attempt_no, j.max_attempts,
                        j.fence_token, s.id AS session_id, s.upload_uid,
@@ -126,13 +139,16 @@ public class MediaIngestRepository {
                 FROM job j
                 JOIN media m ON m.id = j.media_id
                 JOIN upload_session s ON s.id = m.source_upload_session_id
-                WHERE (j.status = 'QUEUED' AND j.available_at <= UTC_TIMESTAMP(3))
-                   OR (j.status = 'RUNNING' AND j.lease_until < UTC_TIMESTAMP(3))
+                WHERE ((j.status = 'QUEUED' AND j.available_at <= UTC_TIMESTAMP(3))
+                   OR (j.status = 'RUNNING' AND j.lease_until < UTC_TIMESTAMP(3)))
+                """ + uidCondition + """
                 ORDER BY j.id
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED
-                """,
-                (rs, rowNum) -> job(rs));
+                """;
+        List<MediaIngestJob> rows = jobUid == null
+                ? jdbcTemplate.query(sql, (rs, rowNum) -> job(rs))
+                : jdbcTemplate.query(sql, (rs, rowNum) -> job(rs), claimArgs);
         if (rows.isEmpty()) {
             return Optional.empty();
         }

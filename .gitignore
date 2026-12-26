@@ -1,0 +1,46 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+/.idea/
+*.iml
+
+# Java
+/src/server/target/
+*.class
+.classpath
+.project
+.settings/
+.factorypath
+
+# Node / Vue
+node_modules/
+/src/web/dist/
+dist/
+
+# Python
+.venv/
+/src/algorithms/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local configuration and runtime output
+/config/*.env
+/config/application-local.properties
+/config/secrets/
+/infra/local/.env
+/runtime/
+/deploy/web/
+*.log
+
+# Reference material (not build inputs)
+/ref/
+/jimeng-free-api-all/
+
+# Large local test videos
+/test/sample-videos/large/
+
+
+# Server runtime exports
+/src/server/runtime/
+

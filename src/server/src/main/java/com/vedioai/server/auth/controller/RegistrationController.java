@@ -8,6 +8,9 @@ import com.vedioai.server.auth.exception.RegistrationDisabledException;
 import com.vedioai.server.auth.security.BrowserBindings;
 import com.vedioai.server.auth.service.RegistrationService;
 import com.vedioai.server.common.api.ApiResponse;
+import com.vedioai.server.common.ratelimit.RateLimit;
+import com.vedioai.server.common.ratelimit.RateLimitKey;
+import com.vedioai.server.common.ratelimit.RateLimits;
 import com.vedioai.server.common.web.RequestMetadata;
 import com.vedioai.server.common.web.TraceIdFilter;
 import jakarta.servlet.http.HttpServletRequest;
@@ -44,6 +47,10 @@ public class RegistrationController {
     }
 
     @PostMapping("/registration-challenges")
+    @RateLimits({
+            @RateLimit(scope = "OTP_SEND", windowSeconds = 60, maxRequests = 1, keyBy = RateLimitKey.EMAIL),
+            @RateLimit(scope = "OTP_SEND_HOURLY", windowSeconds = 3600, maxRequests = 5, keyBy = RateLimitKey.EMAIL)
+    })
     public ResponseEntity<ApiResponse<ChallengeReceipt>> requestChallenge(
             @Valid @RequestBody ChallengeRequest body,
             HttpSession session,

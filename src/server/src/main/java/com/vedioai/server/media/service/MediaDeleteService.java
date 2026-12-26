@@ -3,10 +3,13 @@ package com.vedioai.server.media.service;
 import java.time.Instant;
 import java.util.List;
 
+import com.vedioai.server.common.cache.CacheKeys;
+import com.vedioai.server.common.cache.LogicalCache;
 import com.vedioai.server.media.exception.MediaApiException;
 import com.vedioai.server.media.repository.MediaDeleteRepository;
 import com.vedioai.server.media.repository.MediaDeleteRepository.LockedMedia;
 import com.vedioai.server.media.repository.MediaTranscriptRepository;
+import com.vedioai.server.study.service.StudyIndexService;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -17,13 +20,19 @@ public class MediaDeleteService {
 
     private final MediaDeleteRepository deleteRepository;
     private final MediaTranscriptRepository transcriptRepository;
+    private final LogicalCache logicalCache;
+    private final StudyIndexService studyIndexService;
 
     public MediaDeleteService(
             MediaDeleteRepository deleteRepository,
-            MediaTranscriptRepository transcriptRepository) {
+            MediaTranscriptRepository transcriptRepository,
+            LogicalCache logicalCache,
+            StudyIndexService studyIndexService) {
 
         this.deleteRepository = deleteRepository;
         this.transcriptRepository = transcriptRepository;
+        this.logicalCache = logicalCache;
+        this.studyIndexService = studyIndexService;
     }
 
     @Transactional
@@ -62,6 +71,8 @@ public class MediaDeleteService {
                     HttpStatus.CONFLICT, "VERSION_CONFLICT", "素材版本已变化");
         }
         transcriptRepository.deleteForMedia(media.id());
+        studyIndexService.onMediaDeleted(ownerId, media.id(), mediaId);
+        logicalCache.evict(CacheKeys.mediaDetail(ownerId, mediaId));
         if (media.fileAssetId() != null) {
             deleteRepository.markAssetForCleanup(media.fileAssetId());
         }

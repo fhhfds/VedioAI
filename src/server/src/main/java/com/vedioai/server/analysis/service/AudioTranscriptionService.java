@@ -1,5 +1,7 @@
 package com.vedioai.server.analysis.service;
 
+import com.vedioai.server.common.http.ModelRateLimitException;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
@@ -114,6 +116,7 @@ public class AudioTranscriptionService implements AsrTranscriptionPort {
                     response.statusCode());
             response = sendAsrRequest(audio, false);
         }
+        ModelRateLimitException.check(response.statusCode());
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             throw new AnalysisProviderException("ASR 服务返回 HTTP " + response.statusCode());
         }

@@ -1,0 +1,238 @@
+{
+  "datasetVersion": "phase3a-v1",
+  "courseTemplate": {
+    "name": "机器学习核心概念（双集样本课程）",
+    "episodes": [
+      {
+        "alias": "ep1",
+        "title": "第1讲：梯度下降与优化基础",
+        "durationMs": 360000
+      },
+      {
+        "alias": "ep2",
+        "title": "第2讲：正则化、偏差方差与泛化",
+        "durationMs": 360000
+      }
+    ]
+  },
+  "questions": [
+    {
+      "id": "q01",
+      "category": "cross_episode",
+      "question": "第1讲的梯度下降学习率选择和第2讲的L2正则化在控制模型更新幅度上有什么异同？",
+      "expectedEvidenceStatus": "VERIFIED",
+      "exactTimestampApplicable": true,
+      "expectedSources": [
+        { "episode": "ep1", "allowedRangeMs": [45000, 140000], "evidencePoint": "学习率决定每步沿负梯度更新的步长" },
+        { "episode": "ep2", "allowedRangeMs": [30000, 125000], "evidencePoint": "L2正则化在梯度更新中引入权重衰减项" }
+      ],
+      "keyPoints": ["学习率控制整体步长", "L2正则化等价于权重衰减", "两者共同影响收敛稳定性与泛化"]
+    },
+    {
+      "id": "q02",
+      "category": "cross_episode",
+      "question": "把第1讲讲到的随机梯度下降噪声与第2讲讲到的过拟合现象结合起来，为什么小批量训练有时反而有助于泛化？",
+      "expectedEvidenceStatus": "VERIFIED",
+      "exactTimestampApplicable": true,
+      "expectedSources": [
+        { "episode": "ep1", "allowedRangeMs": [140000, 230000], "evidencePoint": "小批量梯度存在采样噪声，可跳出尖锐极小值" },
+        { "episode": "ep2", "allowedRangeMs": [125000, 215000], "evidencePoint": "过拟合表现为训练集误差低但验证集方差高" }
+      ],
+      "keyPoints": ["小批量引入适度噪声", "帮助逃离过拟合对应的尖锐局部最优", "改善验证集泛化"]
+    },
+    {
+      "id": "q03",
+      "category": "cross_episode",
+      "question": "第1讲提到特征归一化如何影响损失等高线，第2讲里不做特征归一化会对L2惩罚项造成什么偏差？",
+      "expectedEvidenceStatus": "VERIFIED",
+      "exactTimestampApplicable": true,
+      "expectedSources": [
+        { "episode": "ep1", "allowedRangeMs": [220000, 310000], "evidencePoint": "尺度不一致会导致损失等高线狭长、梯度震荡" },
+        { "episode": "ep2", "allowedRangeMs": [30000, 125000], "evidencePoint": "未缩放特征会导致不同量纲权重受到不公平惩罚" }
+      ],
+      "keyPoints": ["等高线狭长引起震荡", "量纲大的特征对应权重小、惩罚不均", "归一化同时改善优化和正则化"]
+    },
+    {
+      "id": "q04",
+      "category": "cross_episode",
+      "question": "对比第1讲中的早停作为优化终止条件与第2讲中的显式正则化，它们在防止过拟合上有什么联系？",
+      "expectedEvidenceStatus": "VERIFIED",
+      "exactTimestampApplicable": true,
+      "expectedSources": [
+        { "episode": "ep1", "allowedRangeMs": [290000, 355000], "evidencePoint": "验证损失不再下降时提前停止迭代" },
+        { "episode": "ep2", "allowedRangeMs": [215000, 305000], "evidencePoint": "早停限制了参数远离初值的有效范数，具有隐式正则化效果" }
+      ],
+      "keyPoints": ["监控验证集损失拐点", "限制参数有效容量", "相当于隐式L2正则化"]
+    },
+    {
+      "id": "q05",
+      "category": "cross_episode",
+      "question": "如果按照第1讲设置过大学习率导致训练损失震荡，按第2讲的偏差-方差诊断框架这属于高偏差还是高方差？应先调什么？",
+      "expectedEvidenceStatus": "VERIFIED",
+      "exactTimestampApplicable": true,
+      "expectedSources": [
+        { "episode": "ep1", "allowedRangeMs": [45000, 140000], "evidencePoint": "学习率过大会在最优点附近发散或震荡" },
+        { "episode": "ep2", "allowedRangeMs": [125000, 215000], "evidencePoint": "训练误差高表现为欠拟合/高偏差，优先解决优化与容量问题" }
+      ],
+      "keyPoints": ["训练损失不降体现优化失败而非高方差", "应先降低学习率让训练收敛", "再根据验证集差距调整正则化"]
+    },
+    {
+      "id": "q06",
+      "category": "cross_episode",
+      "question": "综合两节课内容，从数据预处理、优化迭代到验证调参，完整的模型训练防过拟合清单是什么？",
+      "expectedEvidenceStatus": "VERIFIED",
+      "exactTimestampApplicable": true,
+      "expectedSources": [
+        { "episode": "ep1", "allowedRangeMs": [220000, 355000], "evidencePoint": "特征归一化、合理学习率与批大小选择" },
+        { "episode": "ep2", "allowedRangeMs": [215000, 355000], "evidencePoint": "交叉验证调正则系数与早停监控" }
+      ],
+      "keyPoints": ["特征标准化", "小批量梯度下降与学习率调度", "L1/L2正则与早停/交叉验证"]
+    },
+    {
+      "id": "q07",
+      "category": "no_evidence",
+      "question": "课程中推荐生产环境部署 Kubernetes 集群时应该选择哪种 CNI 网络插件？",
+      "expectedEvidenceStatus": "INSUFFICIENT",
+      "exactTimestampApplicable": false,
+      "expectedSources": [],
+      "keyPoints": ["明确告知当前课程视频缺少相关证据"]
+    },
+    {
+      "id": "q08",
+      "category": "no_evidence",
+      "question": "老师在课上给出的 2026 年期末考试具体时间、考场教室和闭卷分值比例是多少？",
+      "expectedEvidenceStatus": "INSUFFICIENT",
+      "exactTimestampApplicable": false,
+      "expectedSources": [],
+      "keyPoints": ["明确告知当前课程视频未提及考试安排"]
+    },
+    {
+      "id": "q09",
+      "category": "no_evidence",
+      "question": "视频里演示的 Transformer 多头自注意力中 RoPE 旋转位置编码的完整复数推导公式是什么？",
+      "expectedEvidenceStatus": "INSUFFICIENT",
+      "exactTimestampApplicable": false,
+      "expectedSources": [],
+      "keyPoints": ["明确说明课程未覆盖 RoPE 推导，不编造引用"]
+    },
+    {
+      "id": "q10",
+      "category": "no_evidence",
+      "question": "老师在课程中对比 MySQL InnoDB 和 PostgreSQL MVCC 锁机制时给出了什么结论？",
+      "expectedEvidenceStatus": "INSUFFICIENT",
+      "exactTimestampApplicable": false,
+      "expectedSources": [],
+      "keyPoints": ["明确说明无相关证据"]
+    },
+    {
+      "id": "q11",
+      "category": "single_episode",
+      "question": "第1讲是如何从一阶泰勒展开引出负梯度是最速下降方向的？",
+      "expectedEvidenceStatus": "VERIFIED",
+      "exactTimestampApplicable": true,
+      "expectedSources": [
+        { "episode": "ep1", "allowedRangeMs": [0, 75000], "evidencePoint": "一阶泰勒展开下内积取最小对应负梯度方向" }
+      ],
+      "keyPoints": ["一阶泰勒近似", "向量内积最小化", "负梯度方向"]
+    },
+    {
+      "id": "q12",
+      "category": "single_episode",
+      "question": "批量梯度下降（BGD）、随机梯度下降（SGD）和小批量梯度下降（Mini-batch）的主要权衡是什么？",
+      "expectedEvidenceStatus": "VERIFIED",
+      "exactTimestampApplicable": true,
+      "expectedSources": [
+        { "episode": "ep1", "allowedRangeMs": [140000, 230000], "evidencePoint": "计算开销、向量化效率与梯度方差的权衡" }
+      ],
+      "keyPoints": ["BGD稳定但慢", "SGD快但方差大", "Mini-batch兼顾吞吐与收敛"]
+    },
+    {
+      "id": "q13",
+      "category": "terminology",
+      "question": "课程里提到的“病态条件数（ill-conditioned）”具体指什么几何现象？",
+      "expectedEvidenceStatus": "VERIFIED",
+      "exactTimestampApplicable": true,
+      "expectedSources": [
+        { "episode": "ep1", "allowedRangeMs": [220000, 310000], "evidencePoint": "不同方向曲率差异悬殊导致狭长峡谷" }
+      ],
+      "keyPoints": ["曲率差异大", "狭长等高线", "垂直方向来回震荡"]
+    },
+    {
+      "id": "q14",
+      "category": "context",
+      "question": "第1讲讲完学习率震荡示例后，紧接着给出了哪两种调参应对策略？",
+      "expectedEvidenceStatus": "VERIFIED",
+      "exactTimestampApplicable": true,
+      "expectedSources": [
+        { "episode": "ep1", "allowedRangeMs": [90000, 165000], "evidencePoint": "学习率衰减与动量平滑" }
+      ],
+      "keyPoints": ["学习率衰减", "引入动量项"]
+    },
+    {
+      "id": "q15",
+      "category": "single_episode",
+      "question": "第2讲中 L1 正则化为什么更容易产生稀疏权重？",
+      "expectedEvidenceStatus": "VERIFIED",
+      "exactTimestampApplicable": true,
+      "expectedSources": [
+        { "episode": "ep2", "allowedRangeMs": [30000, 125000], "evidencePoint": "L1菱形约束的顶点落在坐标轴上" }
+      ],
+      "keyPoints": ["菱形等值面顶点在坐标轴", "次梯度恒定推向零"]
+    },
+    {
+      "id": "q16",
+      "category": "terminology",
+      "question": "第2讲提到的权重衰减（Weight Decay）对应的数学项是什么？",
+      "expectedEvidenceStatus": "VERIFIED",
+      "exactTimestampApplicable": true,
+      "expectedSources": [
+        { "episode": "ep2", "allowedRangeMs": [30000, 125000], "evidencePoint": "在损失函数加 lambda/2 * ||w||_2^2" }
+      ],
+      "keyPoints": ["L2平方范数惩罚", "更新步按比例收缩权重"]
+    },
+    {
+      "id": "q17",
+      "category": "single_episode",
+      "question": "如何根据训练集误差和验证集误差的曲线判断模型处于高偏差还是高方差？",
+      "expectedEvidenceStatus": "VERIFIED",
+      "exactTimestampApplicable": true,
+      "expectedSources": [
+        { "episode": "ep2", "allowedRangeMs": [125000, 215000], "evidencePoint": "双高为高偏差，训练低验证高为高方差" }
+      ],
+      "keyPoints": ["训练验证均高=高偏差", "训练低验证高=高方差"]
+    },
+    {
+      "id": "q18",
+      "category": "context",
+      "question": "第2讲在介绍 K 折交叉验证之后，紧接着提醒了什么常见的数据泄露陷阱？",
+      "expectedEvidenceStatus": "VERIFIED",
+      "exactTimestampApplicable": true,
+      "expectedSources": [
+        { "episode": "ep2", "allowedRangeMs": [240000, 340000], "evidencePoint": "标准化统计量只能在训练折内拟合，不能先用全量数据拟合" }
+      ],
+      "keyPoints": ["训练折内拟合归一化参数", "防止验证集统计信息泄露"]
+    },
+    {
+      "id": "q19",
+      "category": "single_episode",
+      "question": "当数据量较小且噪声较大时，第2讲建议增大还是减小正则化系数 lambda？",
+      "expectedEvidenceStatus": "VERIFIED",
+      "exactTimestampApplicable": true,
+      "expectedSources": [
+        { "episode": "ep2", "allowedRangeMs": [160000, 260000], "evidencePoint": "增大 lambda 以抑制过拟合方差" }
+      ],
+      "keyPoints": ["增大正则系数", "降低模型方差"]
+    },
+    {
+      "id": "q20",
+      "category": "single_episode",
+      "question": "第1讲结尾总结中，验证损失曲线和训练损失曲线的对比应该怎么看？",
+      "expectedEvidenceStatus": "VERIFIED",
+      "exactTimestampApplicable": true,
+      "expectedSources": [
+        { "episode": "ep1", "allowedRangeMs": [290000, 355000], "evidencePoint": "观察训练持续下降而验证开始回升的拐点" }
+      ],
+      "keyPoints": ["定位验证损失最低点", "避免继续训练造成过拟合"]
+    }
+  ]
+}

@@ -40,7 +40,6 @@ import org.springframework.jdbc.support.KeyHolder;
                 "vedioai.analysis.worker-enabled=false",
                 "vedioai.analysis.api-key=",
                 "vedioai.analysis.asr-enabled=false",
-                "vedioai.highlight.worker-enabled=false",
                 "vedioai.narration.worker-enabled=false",
                 "vedioai.artifact.cleanup-enabled=false"
         })

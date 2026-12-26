@@ -5,6 +5,7 @@ import java.util.List;
 import com.vedioai.server.common.api.ApiResponse;
 import com.vedioai.server.common.identity.CurrentActor;
 import com.vedioai.server.common.identity.CurrentActorProvider;
+import com.vedioai.server.common.idempotency.Idempotent;
 import com.vedioai.server.common.web.TraceIdFilter;
 import com.vedioai.server.publish.dto.PublishBatchView;
 import com.vedioai.server.publish.dto.PublishTargetView;
@@ -67,6 +68,7 @@ public class PublishController {
     }
 
     @PostMapping("/publish-batches")
+    @Idempotent(operation = "PUBLISH_BATCH")
     public ResponseEntity<ApiResponse<PublishBatchView>> createBatch(
             @Valid @RequestBody BatchRequest body,
             HttpServletRequest request,

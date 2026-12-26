@@ -1,7 +1,10 @@
 package com.vedioai.server.media.service;
 
+import java.util.List;
 import java.util.UUID;
 
+import com.vedioai.server.common.cache.CacheKeys;
+import com.vedioai.server.common.cache.LogicalCache;
 import com.vedioai.server.media.dto.MediaFolderAssignmentView;
 import com.vedioai.server.media.dto.MediaFolderListView;
 import com.vedioai.server.media.dto.MediaFolderView;
@@ -21,9 +24,14 @@ public class MediaFolderService {
     private static final int MAX_FOLDERS_PER_OWNER = 200;
 
     private final MediaFolderRepository repository;
+    private final LogicalCache logicalCache;
 
-    public MediaFolderService(MediaFolderRepository repository) {
+    public MediaFolderService(
+            MediaFolderRepository repository,
+            LogicalCache logicalCache) {
+
         this.repository = repository;
+        this.logicalCache = logicalCache;
     }
 
     public MediaFolderListView list(String ownerId) {
@@ -61,6 +69,7 @@ public class MediaFolderService {
         } catch (DuplicateKeyException exception) {
             throw nameConflict();
         }
+        evictFolderMediaDetails(ownerId, folder.id());
         return repository.findView(ownerId, folderUid)
                 .orElseThrow(this::folderNotFound);
     }
@@ -69,8 +78,18 @@ public class MediaFolderService {
     public void delete(String ownerId, String folderUid) {
         FolderRef folder = repository.lockFolder(ownerId, folderUid)
                 .orElseThrow(this::folderNotFound);
+        evictFolderMediaDetails(ownerId, folder.id());
         repository.clearFolderFromMedia(folder.id());
         repository.deleteFolder(folder.id());
+    }
+
+    private void evictFolderMediaDetails(String ownerId, long folderId) {
+        List<String> mediaUids = repository.mediaUidsInFolder(folderId);
+        if (!mediaUids.isEmpty()) {
+            logicalCache.evictAll(mediaUids.stream()
+                    .map(mediaUid -> CacheKeys.mediaDetail(ownerId, mediaUid))
+                    .toList());
+        }
     }
 
     @Transactional
@@ -85,6 +104,7 @@ public class MediaFolderService {
                 .orElseThrow(() -> new MediaApiException(
                         HttpStatus.NOT_FOUND, "RESOURCE_NOT_FOUND", "素材不存在"));
         repository.assignMediaFolder(mediaRowId, folder == null ? null : folder.id());
+        logicalCache.evict(CacheKeys.mediaDetail(ownerId, mediaId));
         return new MediaFolderAssignmentView(
                 mediaId,
                 folder == null ? null : folder.folderUid(),

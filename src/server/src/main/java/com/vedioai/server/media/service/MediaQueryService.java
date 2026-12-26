@@ -4,6 +4,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
+import com.vedioai.server.common.cache.CacheKeys;
+import com.vedioai.server.common.cache.LogicalCache;
 import com.vedioai.server.common.error.InvalidRequestException;
 import com.vedioai.server.common.error.ResourceNotFoundException;
 import com.vedioai.server.media.dto.MediaDetailView;
@@ -23,13 +25,16 @@ public class MediaQueryService {
 
     private final MediaQueryRepository mediaQueryRepository;
     private final MediaFolderRepository folderRepository;
+    private final LogicalCache logicalCache;
 
     public MediaQueryService(
             MediaQueryRepository mediaQueryRepository,
-            MediaFolderRepository folderRepository) {
+            MediaFolderRepository folderRepository,
+            LogicalCache logicalCache) {
 
         this.mediaQueryRepository = mediaQueryRepository;
         this.folderRepository = folderRepository;
+        this.logicalCache = logicalCache;
     }
 
     public MediaPageView list(
@@ -75,7 +80,10 @@ public class MediaQueryService {
     }
 
     public MediaDetailView detail(String ownerId, String mediaId) {
-        return mediaQueryRepository.find(ownerId, mediaId)
+        return logicalCache.get(
+                        CacheKeys.mediaDetail(ownerId, mediaId),
+                        MediaDetailView.class,
+                        () -> mediaQueryRepository.find(ownerId, mediaId))
                 .orElseThrow(ResourceNotFoundException::new);
     }
 

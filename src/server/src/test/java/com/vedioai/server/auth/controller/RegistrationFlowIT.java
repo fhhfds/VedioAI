@@ -198,10 +198,10 @@ class RegistrationFlowIT {
     private String awaitMailpitCode(String recipient) throws Exception {
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         while (System.nanoTime() < deadline) {
-            String list = get("http://127.0.0.1:8025/api/v1/messages");
+            String list = get("http://127.0.0.1:18025/api/v1/messages");
             Matcher ids = MESSAGE_ID.matcher(list);
             while (ids.find()) {
-                String detail = get("http://127.0.0.1:8025/api/v1/message/" + ids.group(1));
+                String detail = get("http://127.0.0.1:18025/api/v1/message/" + ids.group(1));
                 if (!detail.contains(recipient)) {
                     continue;
                 }

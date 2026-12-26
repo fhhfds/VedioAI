@@ -10,6 +10,12 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.vedioai.server.artifact.service.ArtifactService;
+import com.vedioai.server.media.storage.FileStore;
+import com.vedioai.server.narration.repository.NarrationRepository.RenderJob;
+import com.vedioai.server.common.mq.MqJobTypes;
+import com.vedioai.server.common.mq.MqRoutes;
+import com.vedioai.server.common.mq.OutboxService;
 import com.vedioai.server.narration.config.NarrationProperties;
 import com.vedioai.server.narration.domain.NarrationMedia;
 import com.vedioai.server.narration.domain.NarrationSegment;
@@ -43,17 +49,32 @@ public class NarrationService {
     private final ObjectMapper objectMapper;
     private final NarrationTts tts;
     private final NarrationProperties properties;
+    private final OutboxService outboxService;
+    private final ArtifactService artifacts;
 
     public NarrationService(
             NarrationRepository repository,
             ObjectMapper objectMapper,
             NarrationTts tts,
-            NarrationProperties properties) {
+            NarrationProperties properties,
+            OutboxService outboxService, ArtifactService artifacts) {
 
         this.repository = repository;
         this.objectMapper = objectMapper;
         this.tts = tts;
         this.properties = properties;
+        this.outboxService = outboxService;
+        this.artifacts = artifacts;
+    }
+
+    @Transactional
+    public boolean completeRenderedArtifact(RenderJob job, FileStore.StoredObject stored, String fileName) {
+        if (!repository.completeRender(job, stored.objectKey(), stored.sizeBytes(), fileName)) {
+            return false;
+        }
+        artifacts.register(job.ownerId(), job.mediaId(), "NARRATION_MP4", "NARRATION_RENDER", job.renderUid(),
+                stored.objectKey(), "video/mp4", fileName, stored.sizeBytes());
+        return true;
     }
 
     public NarrationProjectView get(String ownerId, String mediaId) {
@@ -72,12 +93,14 @@ public class NarrationService {
         return view(requireProject(ownerId, projectUid), ownerId);
     }
 
+    @Transactional
     public NarrationProjectView generate(String ownerId, String projectUid) {
         requireProject(ownerId, projectUid);
         if (!repository.requestGeneration(ownerId, projectUid)) {
             throw new NarrationApiException(
                     HttpStatus.CONFLICT, "GENERATION_IN_PROGRESS", "脚本正在生成中");
         }
+        outboxService.enqueue(MqRoutes.AI_GENERATE, MqJobTypes.NARRATION_SCRIPT, projectUid);
         return view(requireProject(ownerId, projectUid), ownerId);
     }
 
@@ -184,6 +207,7 @@ public class NarrationService {
                     segments.size(),
                     snapshot,
                     "narration-" + media.mediaUid() + ".mp4");
+            outboxService.enqueue(MqRoutes.MEDIA_EXPORT, MqJobTypes.NARRATION_RENDER, renderUid);
             return view(repository.findRender(ownerId, renderUid).orElseThrow());
         } catch (NarrationApiException exception) {
             throw exception;

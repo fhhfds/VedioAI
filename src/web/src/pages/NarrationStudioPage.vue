@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { onBeforeRouteLeave, useRoute } from 'vue-router'
 
 import { AuthApiError } from '@/api/auth'
+import { useAuthStore } from '@/stores/auth'
 import { fetchMediaList, fetchPlaybackTicket, type MediaSummary } from '@/api/media'
 import {
   approveNarrationRevision,
@@ -43,7 +44,10 @@ const route = useRoute()
 const mediaList = ref<MediaSummary[]>([])
 const loadingList = ref(false)
 const listError = ref('')
+const accountSession = useAuthStore().session
+const draftOwner = accountSession.status === 'authenticated' ? accountSession.account.user.userId : ''
 const selectedMediaId = ref('')
+const switchingMedia = ref(false)
 
 const playbackUrl = ref('')
 const playbackLoading = ref(false)
@@ -228,6 +232,7 @@ async function loadProject(mediaId: string) {
     }
     if (seq !== projectSequence || mediaId !== selectedMediaId.value) return
     applyProject(project)
+    recoverDraft()
     restoreRender(project.projectId)
     void loadRevisions(project.projectId)
     if (project.status === 'QUEUED' || project.status === 'GENERATING') {
@@ -292,7 +297,13 @@ async function saveProject(): Promise<boolean> {
         segments.value.map(toApiSegment),
       )
       if (id !== projectId.value) return false
-      applyProject(project)
+      if (before === signature()) {
+        applyProject(project)
+      } else {
+        revision.value = project.revision
+        savedSignature.value = before
+      }
+      if (!dirty.value) removeDraft(id)
       notice.value = '脚本已保存'
       return true
     } catch (error) {
@@ -312,6 +323,86 @@ async function saveProject(): Promise<boolean> {
   })()
   return saveInFlight
 }
+
+async function saveBeforeLeaving(): Promise<boolean> {
+  cancelSaveTimer()
+  if (saveInFlight && !(await saveInFlight)) return false
+  if (!dirty.value || !projectId.value) return true
+  return (await saveProject()) && !dirty.value
+}
+
+async function switchMedia(event: Event) {
+  const select = event.target as HTMLSelectElement
+  const next = select.value
+  select.value = selectedMediaId.value
+  switchingMedia.value = true
+  try {
+    if (await saveBeforeLeaving()) selectedMediaId.value = next
+  } finally {
+    switchingMedia.value = false
+  }
+}
+
+function warnUnsaved(event: BeforeUnloadEvent) {
+  if (!projectId.value || !dirty.value) return
+  rememberDraft()
+  event.preventDefault()
+  event.returnValue = ''
+}
+
+function draftKey(id: string) {
+  return 'vedioai:narration:draft:' + draftOwner + ':' + id
+}
+
+function rememberDraft() {
+  if (!draftOwner || !projectId.value || !dirty.value) return
+  try {
+    window.sessionStorage.setItem(draftKey(projectId.value), JSON.stringify({
+      revision: revision.value, voice: voice.value, speed: speed.value,
+      duckingDb: duckingDb.value, segments: segments.value,
+    }))
+  } catch {
+    // The editor remains usable when browser storage is unavailable.
+  }
+}
+
+function recoverDraft() {
+  if (!draftOwner || !projectId.value) return
+  try {
+    const raw = window.sessionStorage.getItem(draftKey(projectId.value))
+    if (!raw) return
+    const draft = JSON.parse(raw)
+    if (draft.revision !== revision.value) {
+      saveError.value = '服务器脚本已有新版本，本标签页仍保留旧草稿'
+      return
+    }
+    if (!Array.isArray(draft.segments)) return
+    segments.value = draft.segments
+    voice.value = draft.voice
+    speed.value = draft.speed
+    duckingDb.value = draft.duckingDb
+    notice.value = '已恢复本标签页中未保存的草稿'
+  } catch {
+    // Keep the server version when browser draft storage is unreadable.
+  }
+}
+
+function removeDraft(id: string) {
+  if (!draftOwner) return
+  try {
+    window.sessionStorage.removeItem(draftKey(id))
+  } catch {
+    // Browser storage is optional.
+  }
+}
+
+onBeforeRouteLeave((to) => {
+  if (to.name === 'login' || to.name === 'forbidden') {
+    rememberDraft()
+    return true
+  }
+  return saveBeforeLeaving()
+})
 
 async function generateScript() {
   if (!projectId.value || generating.value) return
@@ -654,8 +745,12 @@ function removeSegment(id: string) {
 }
 
 
-onMounted(loadMedia)
+onMounted(() => {
+  window.addEventListener('beforeunload', warnUnsaved)
+  void loadMedia()
+})
 onUnmounted(() => {
+  window.removeEventListener('beforeunload', warnUnsaved)
   projectSequence += 1
   ticketSequence += 1
   cancelSaveTimer()
@@ -669,7 +764,13 @@ onUnmounted(() => {
     <header class="page-header">
       <h1>AI 解说</h1>
       <div v-if="mediaList.length > 0" class="nar-header-actions">
-        <select v-model="selectedMediaId" class="studio-select" aria-label="选择视频素材">
+        <select
+          :value="selectedMediaId"
+          :disabled="switchingMedia"
+          class="studio-select"
+          aria-label="选择视频素材"
+          @change="switchMedia"
+        >
           <option v-for="item in mediaList" :key="item.mediaId" :value="item.mediaId">
             {{ item.displayName }}
           </option>

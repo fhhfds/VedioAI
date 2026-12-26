@@ -10,6 +10,9 @@ import com.vedioai.server.analysis.service.AnalysisService;
 import com.vedioai.server.common.api.ApiResponse;
 import com.vedioai.server.common.identity.CurrentActor;
 import com.vedioai.server.common.identity.CurrentActorProvider;
+import com.vedioai.server.common.idempotency.Idempotent;
+import com.vedioai.server.common.ratelimit.RateLimit;
+import com.vedioai.server.common.ratelimit.RateLimitKey;
 import com.vedioai.server.common.web.TraceIdFilter;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -72,6 +75,8 @@ public class AnalysisController {
     }
 
     @PostMapping
+    @RateLimit(scope = "AI_ANALYSIS", windowSeconds = 60, maxRequests = 15, keyBy = RateLimitKey.USER)
+    @Idempotent(operation = "ANALYSIS_CREATE")
     public ResponseEntity<ApiResponse<AnalysisRunView>> create(
             @Valid @RequestBody CreateRequest body,
             HttpServletRequest request,
@@ -102,6 +107,7 @@ public class AnalysisController {
     }
 
     @PostMapping("/{analysisId}/questions")
+    @RateLimit(scope = "AI_ASK", windowSeconds = 60, maxRequests = 15, keyBy = RateLimitKey.USER)
     public ApiResponse<AnalysisAnswerView> ask(
             @PathVariable
             @Size(min = 1, max = 128)

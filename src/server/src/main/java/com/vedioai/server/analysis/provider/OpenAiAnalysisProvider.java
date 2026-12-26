@@ -1,5 +1,7 @@
 package com.vedioai.server.analysis.provider;
 
+import com.vedioai.server.common.http.ModelRateLimitException;
+
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -117,6 +119,7 @@ public class OpenAiAnalysisProvider implements AnalysisProvider {
                 .build();
         HttpResponse<String> response = httpClient.send(
                 "llm-analysis", request, HttpResponse.BodyHandlers.ofString());
+        ModelRateLimitException.check(response.statusCode());
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             throw new AnalysisProviderException("AI 服务返回 HTTP " + response.statusCode());
         }

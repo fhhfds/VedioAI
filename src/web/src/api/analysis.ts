@@ -1,4 +1,4 @@
-import { apiRequest, fetchCsrf } from './auth'
+import { taskRequest, apiRequest, fetchCsrf } from './auth'
 
 export interface AnalysisEvidence {
   startMs: number
@@ -53,7 +53,7 @@ export async function createAnalysis(
   model: string,
 ): Promise<AnalysisRun> {
   const csrf = await fetchCsrf()
-  return apiRequest<AnalysisRun>('/api/analysis', {
+  return taskRequest<AnalysisRun>('/api/analysis', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

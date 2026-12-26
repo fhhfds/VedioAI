@@ -11,6 +11,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.vedioai.server.artifact.repository.ArtifactRepository;
 import com.vedioai.server.artifact.repository.ArtifactRepository.ArtifactRow;
+import com.vedioai.server.common.mq.MqJobTypes;
+import com.vedioai.server.common.mq.MqRoutes;
+import com.vedioai.server.common.mq.OutboxService;
 import com.vedioai.server.publish.domain.PublishAdapter;
 import com.vedioai.server.publish.domain.PublishPayload;
 import com.vedioai.server.publish.domain.PublishResult;
@@ -37,17 +40,20 @@ public class PublishService {
     private final ArtifactRepository artifactRepository;
     private final PublishAdapter adapter;
     private final ObjectMapper objectMapper;
+    private final OutboxService outboxService;
 
     public PublishService(
             PublishRepository repository,
             ArtifactRepository artifactRepository,
             PublishAdapter adapter,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            OutboxService outboxService) {
 
         this.repository = repository;
         this.artifactRepository = artifactRepository;
         this.adapter = adapter;
         this.objectMapper = objectMapper;
+        this.outboxService = outboxService;
     }
 
     public List<PublishTargetView> listTargets(String ownerId) {
@@ -65,6 +71,7 @@ public class PublishService {
         return targetView(repository.findTarget(ownerId, targetUid).orElseThrow());
     }
 
+    @Transactional
     public PublishBatchView createBatch(
             String ownerId,
             String targetUid,
@@ -120,6 +127,7 @@ public class PublishService {
 
         repository.createBatch(
                 ownerId, batchUid, repository.targetId(ownerId, targetUid), items);
+        outboxService.enqueue(MqRoutes.PUBLISH_BATCH, MqJobTypes.PUBLISH_BATCH, batchUid);
         return batchView(ownerId, batchUid);
     }
 
@@ -127,6 +135,7 @@ public class PublishService {
         return batchView(ownerId, batchUid);
     }
 
+    @Transactional
     public PublishBatchView retry(String ownerId, String batchUid) {
         if (!repository.retryBatch(ownerId, batchUid)) {
             BatchRow batch = findBatch(ownerId, batchUid);
@@ -134,6 +143,7 @@ public class PublishService {
                     HttpStatus.CONFLICT, "BATCH_NOT_RETRYABLE",
                     "当前状态不允许重试：" + batch.status());
         }
+        outboxService.enqueue(MqRoutes.PUBLISH_BATCH, MqJobTypes.PUBLISH_BATCH, batchUid);
         return batchView(ownerId, batchUid);
     }
 

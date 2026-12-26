@@ -180,7 +180,8 @@ async function start() {
       const endByte = Math.min(startByte + current.chunkSizeBytes, file.value.size)
       const blob = file.value.slice(startByte, endByte)
       const sha256 = await sha256Hex(await blob.arrayBuffer())
-      const receipt = await putUploadPart(current.uploadId, partNo, blob, sha256)
+      const receipt = await putPartWithRetry(current.uploadId, partNo, blob, sha256)
+      if (cancelled) return
       received.add(receipt.partNo)
       current.receivedParts = [...current.receivedParts, receipt]
       session.value = { ...current, receivedParts: [...current.receivedParts] }
@@ -194,11 +195,30 @@ async function start() {
     const completion = await completeUpload(current.uploadId)
     await pollJob(completion.jobId)
   } catch (error) {
+    if (cancelled) return
+    if (paused) {
+      status.value = 'paused'
+      syncTask(`已暂停 · ${receivedCount.value} / ${totalParts.value} 分片`, 'paused', progress.value)
+      return
+    }
     status.value = 'error'
     errorMessage.value = error instanceof AuthApiError || error instanceof Error
       ? error.message
       : '上传失败，请稍后重试。'
     syncTask(errorMessage.value, 'error', progress.value)
+  }
+}
+
+async function putPartWithRetry(uploadId: string, partNo: number, blob: Blob, sha256: string) {
+  for (let attempt = 0; ; attempt += 1) {
+    if (cancelled || paused) throw new Error('上传已中断')
+    try {
+      return await putUploadPart(uploadId, partNo, blob, sha256)
+    } catch (error) {
+      const retryable = error instanceof AuthApiError && (error.status === 0 || error.status >= 500)
+      if (attempt >= 2 || !retryable || cancelled || paused) throw error
+      await sleep(500 * (attempt + 1))
+    }
   }
 }
 

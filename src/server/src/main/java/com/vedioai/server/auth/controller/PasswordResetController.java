@@ -5,6 +5,9 @@ import com.vedioai.server.auth.challenge.PasswordResetChallengeService;
 import com.vedioai.server.auth.security.BrowserBindings;
 import com.vedioai.server.auth.service.PasswordResetService;
 import com.vedioai.server.common.api.ApiResponse;
+import com.vedioai.server.common.ratelimit.RateLimit;
+import com.vedioai.server.common.ratelimit.RateLimitKey;
+import com.vedioai.server.common.ratelimit.RateLimits;
 import com.vedioai.server.common.web.RequestMetadata;
 import com.vedioai.server.common.web.TraceIdFilter;
 import jakarta.servlet.http.HttpServletRequest;
@@ -38,6 +41,10 @@ public class PasswordResetController {
     }
 
     @PostMapping("/password-reset-challenges")
+    @RateLimits({
+            @RateLimit(scope = "OTP_SEND", windowSeconds = 60, maxRequests = 1, keyBy = RateLimitKey.EMAIL),
+            @RateLimit(scope = "OTP_SEND_HOURLY", windowSeconds = 3600, maxRequests = 5, keyBy = RateLimitKey.EMAIL)
+    })
     public ResponseEntity<ApiResponse<ChallengeReceipt>> requestChallenge(
             @Valid @RequestBody ChallengeRequest body,
             HttpSession session,

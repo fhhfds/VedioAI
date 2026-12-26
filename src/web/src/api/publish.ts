@@ -1,4 +1,4 @@
-import { apiRequest, fetchCsrf } from './auth'
+import { taskRequest, apiRequest, fetchCsrf } from './auth'
 
 export interface PublishTarget {
   targetId: string
@@ -53,7 +53,7 @@ export async function createPublishBatch(
   artifactIds: string[],
 ): Promise<PublishBatch> {
   const csrf = await fetchCsrf()
-  return apiRequest<PublishBatch>('/api/publish-batches', {
+  return taskRequest<PublishBatch>('/api/publish-batches', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -71,7 +71,7 @@ export function fetchPublishBatch(batchId: string): Promise<PublishBatch> {
 
 export async function retryPublishBatch(batchId: string): Promise<PublishBatch> {
   const csrf = await fetchCsrf()
-  return apiRequest<PublishBatch>(
+  return taskRequest<PublishBatch>(
     `/api/publish-batches/${encodeURIComponent(batchId)}/retry`,
     {
       method: 'POST',

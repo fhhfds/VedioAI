@@ -1,0 +1,40 @@
+name: vedioai-integration-test
+
+services:
+  mysql:
+    image: mysql:8.4
+    ports: ["127.0.0.1:13307:3306"]
+    environment:
+      MYSQL_DATABASE: vedioai_test
+      MYSQL_USER: vedioai
+      MYSQL_PASSWORD: vedioai-integration-only
+      MYSQL_ROOT_PASSWORD: vedioai-integration-root-only
+    command: ["--default-time-zone=+00:00"]
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --silent"]
+      interval: 2s
+      timeout: 5s
+      retries: 40
+  redis:
+    image: redis/redis-stack:7.4.0-v3
+    ports: ["127.0.0.1:16379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 20
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    ports: ["127.0.0.1:15673:5672"]
+    environment:
+      RABBITMQ_DEFAULT_USER: vedioai_test
+      RABBITMQ_DEFAULT_PASS: vedioai-integration-only
+      RABBITMQ_DEFAULT_VHOST: vedioai_test
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+  mailpit:
+    image: axllent/mailpit:v1.27.4
+    ports: ["127.0.0.1:11025:1025", "127.0.0.1:18025:8025"]

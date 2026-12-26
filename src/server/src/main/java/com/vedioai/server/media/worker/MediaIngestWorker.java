@@ -8,6 +8,9 @@ import java.util.concurrent.Executor;
 import com.vedioai.server.common.async.ExecutorConfig;
 import com.vedioai.server.common.async.JobLeaseRenewer;
 import com.vedioai.server.common.async.WorkerRunner;
+import com.vedioai.server.common.cache.CacheKeys;
+import com.vedioai.server.common.cache.LogicalCache;
+import com.vedioai.server.common.mq.RetryableJobException;
 import com.vedioai.server.media.config.MediaProperties;
 import com.vedioai.server.media.domain.MediaIngestJob;
 import com.vedioai.server.media.domain.MediaProbeResult;
@@ -17,10 +20,12 @@ import com.vedioai.server.media.repository.MediaIngestRepository;
 import com.vedioai.server.media.repository.UploadRepository;
 import com.vedioai.server.media.service.MediaProbeService;
 import com.vedioai.server.media.storage.FileStore;
+import com.vedioai.server.study.service.StudyIndexService;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -37,6 +42,11 @@ public class MediaIngestWorker {
     private final WorkerRunner workerRunner;
     private final JobLeaseRenewer leaseRenewer;
     private final Executor ffmpegExecutor;
+    private final LogicalCache logicalCache;
+    private final StudyIndexService studyIndexService;
+
+    @Value("${vedioai.mq.enabled:false}")
+    private boolean mqEnabled;
 
     public MediaIngestWorker(
             MediaIngestRepository mediaIngestRepository,
@@ -46,7 +56,9 @@ public class MediaIngestWorker {
             MediaProperties properties,
             WorkerRunner workerRunner,
             JobLeaseRenewer leaseRenewer,
-            @Qualifier(ExecutorConfig.FFMPEG_EXECUTOR) Executor ffmpegExecutor) {
+            @Qualifier(ExecutorConfig.FFMPEG_EXECUTOR) Executor ffmpegExecutor,
+            LogicalCache logicalCache,
+            StudyIndexService studyIndexService) {
 
         this.mediaIngestRepository = mediaIngestRepository;
         this.uploadRepository = uploadRepository;
@@ -56,6 +68,8 @@ public class MediaIngestWorker {
         this.workerRunner = workerRunner;
         this.leaseRenewer = leaseRenewer;
         this.ffmpegExecutor = ffmpegExecutor;
+        this.logicalCache = logicalCache;
+        this.studyIndexService = studyIndexService;
     }
 
     @Scheduled(
@@ -64,7 +78,10 @@ public class MediaIngestWorker {
             initialDelayString = "3000")
     public void scheduledRun() {
         workerRunner.dispatch(
-                "media-ingest", properties.isWorkerEnabled(), ffmpegExecutor, this::runOnce);
+                "media-ingest",
+                properties.isWorkerEnabled() && !mqEnabled,
+                ffmpegExecutor,
+                this::runOnce);
     }
 
     public boolean runOnce() {
@@ -72,6 +89,18 @@ public class MediaIngestWorker {
         if (job == null) {
             return false;
         }
+        return process(job, false);
+    }
+
+    public void runJob(String jobUid, String eventUid) {
+        MediaIngestJob job = mediaIngestRepository.claimByUid(jobUid, eventUid).orElse(null);
+        if (job == null) {
+            return;
+        }
+        process(job, true);
+    }
+
+    private boolean process(MediaIngestJob job, boolean mqMode) {
         workerRunner.recordQueueWait("media-ingest", job.queueWaitMs());
 
         try (JobLeaseRenewer.LeaseHandle ignored = leaseRenewer.register(
@@ -106,14 +135,26 @@ public class MediaIngestWorker {
                 if (!mediaIngestRepository.complete(job, assetId, probe)) {
                     mediaIngestRepository.orphanAsset(assetId);
                     fileStore.delete(original.objectKey());
+                } else {
+                    try {
+                        studyIndexService.onMediaReady(job.ownerId(), job.mediaId(), job.mediaUid());
+                    } catch (RuntimeException indexError) {
+                        log.warn("media_ingest_study_index_enqueue_failed mediaId={} type={}",
+                                job.mediaUid(), indexError.getClass().getSimpleName());
+                    }
                 }
+                evictMedia(job);
                 return true;
             } catch (MediaProbeException exception) {
                 mediaIngestRepository.fail(
                         job, exception.getCode(), exception.getMessage(), assetId);
+                evictMedia(job);
                 log.warn("media_ingest_failed jobId={} code={}", job.jobUid(), exception.getCode());
                 return true;
             } catch (IOException exception) {
+                if (mqMode) {
+                    throw new RetryableJobException("媒体入库暂时失败", exception, job.fenceToken());
+                }
                 mediaIngestRepository.release(job);
                 log.warn("media_ingest_released jobId={} type={}",
                         job.jobUid(), exception.getClass().getSimpleName());
@@ -121,10 +162,15 @@ public class MediaIngestWorker {
             } catch (RuntimeException exception) {
                 mediaIngestRepository.fail(
                         job, "INGEST_FAILED", "视频处理失败", assetId);
+                evictMedia(job);
                 log.warn("media_ingest_failed jobId={} type={}",
                         job.jobUid(), exception.getClass().getSimpleName());
                 return true;
             }
         }
+    }
+
+    private void evictMedia(MediaIngestJob job) {
+        logicalCache.evict(CacheKeys.mediaDetail(job.ownerId(), job.mediaUid()));
     }
 }

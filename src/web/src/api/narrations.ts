@@ -1,4 +1,4 @@
-import { AuthApiError, apiRequest, fetchCsrf } from './auth'
+import { AuthApiError, taskRequest, apiRequest, fetchCsrf } from './auth'
 
 export interface NarrationSegment {
   segmentId: string
@@ -107,11 +107,13 @@ export async function saveNarration(
 
 export async function generateNarration(projectId: string): Promise<NarrationProject> {
   const csrf = await fetchCsrf()
-  return apiRequest<NarrationProject>(
+  return taskRequest<NarrationProject>(
     `/api/narrations/${encodeURIComponent(projectId)}/generate`,
     {
       method: 'POST',
-      headers: { [csrf.headerName]: csrf.token },
+      headers: {
+        [csrf.headerName]: csrf.token,
+      },
     },
   )
 }
@@ -196,7 +198,7 @@ export async function createNarrationRender(
   revisionId: string,
 ): Promise<NarrationRender> {
   const csrf = await fetchCsrf()
-  return apiRequest<NarrationRender>(
+  return taskRequest<NarrationRender>(
     `/api/narrations/${encodeURIComponent(projectId)}/renders`,
     {
       method: 'POST',

@@ -48,6 +48,12 @@ const router = createRouter({
           meta: { title: '素材库' },
         },
         {
+          path: 'study',
+          name: 'study',
+          component: () => import('@/pages/StudyWorkspacePage.vue'),
+          meta: { title: '学习工作台', fullBleed: true },
+        },
+        {
           path: 'analysis',
           name: 'analysis',
           component: () => import('@/pages/AnalysisPage.vue'),
@@ -58,12 +64,6 @@ const router = createRouter({
           name: 'narration',
           component: () => import('@/pages/NarrationStudioPage.vue'),
           meta: { title: 'AI 解说' },
-        },
-        {
-          path: 'highlights',
-          name: 'highlights',
-          component: () => import('@/pages/HighlightReviewPage.vue'),
-          meta: { title: '高光打点' },
         },
         {
           path: 'artifacts',

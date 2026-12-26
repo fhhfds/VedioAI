@@ -167,8 +167,21 @@ public class PublishRepository {
 
     @Transactional
     public Optional<BatchJob> claimBatch() {
-        List<BatchJob> rows = jdbcTemplate.query(
-                """
+        return claimBatch(null, null);
+    }
+
+    @Transactional
+    public Optional<BatchJob> claimBatchByUid(String batchUid, String eventUid) {
+        return claimBatch(batchUid, eventUid);
+    }
+
+    private Optional<BatchJob> claimBatch(String batchUid, String eventUid) {
+        String uidCondition = batchUid == null ? "" : " AND b.batch_uid = ?";
+        if (eventUid != null) {
+            uidCondition += " AND b.status = 'QUEUED' AND (b.mq_event_uid IS NULL OR b.mq_event_uid = ?)";
+        }
+        Object[] claimArgs = eventUid == null ? new Object[] { batchUid } : new Object[] { batchUid, eventUid };
+        String sql = """
                 SELECT b.id, b.batch_uid, b.owner_id, b.status, b.item_count,
                        b.attempt_no, b.max_attempts, b.fence_token,
                        TIMESTAMPDIFF(MICROSECOND, b.created_at, UTC_TIMESTAMP(3)) DIV 1000
@@ -176,13 +189,16 @@ public class PublishRepository {
                        t.target_uid, t.name AS target_name, t.target_type
                 FROM publish_batch b
                 JOIN publish_target t ON t.id = b.target_id
-                WHERE b.status = 'QUEUED'
-                   OR (b.status = 'RUNNING' AND b.lease_until < UTC_TIMESTAMP(3))
+                WHERE ((b.status = 'QUEUED') AND COALESCE(b.next_attempt_at <= UTC_TIMESTAMP(3), TRUE)
+                   OR (b.status = 'RUNNING' AND b.lease_until < UTC_TIMESTAMP(3)))
+                """ + uidCondition + """
                 ORDER BY b.id
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED
-                """,
-                (rs, rowNum) -> new BatchJob(
+                """;
+        java.util.function.Function<java.sql.ResultSet, BatchJob> mapper = rs -> {
+            try {
+                return new BatchJob(
                         rs.getLong("id"),
                         rs.getString("batch_uid"),
                         rs.getString("owner_id"),
@@ -194,7 +210,14 @@ public class PublishRepository {
                         rs.getString("target_uid"),
                         rs.getString("target_name"),
                         rs.getString("target_type"),
-                        rs.getLong("queue_wait_ms")));
+                        rs.getLong("queue_wait_ms"));
+            } catch (SQLException exception) {
+                throw new IllegalStateException(exception);
+            }
+        };
+        List<BatchJob> rows = batchUid == null
+                ? jdbcTemplate.query(sql, (rs, rowNum) -> mapper.apply(rs))
+                : jdbcTemplate.query(sql, (rs, rowNum) -> mapper.apply(rs), claimArgs);
         if (rows.isEmpty()) {
             return Optional.empty();
         }
@@ -276,6 +299,25 @@ public class PublishRepository {
                 batchId);
     }
 
+    public boolean completeItem(BatchJob job, String rowKey, String status,
+            String remoteId, String receipt, String error) {
+        return jdbcTemplate.update("""
+                UPDATE publish_item i JOIN publish_batch b ON b.id = i.batch_id
+                SET i.status = ?, i.remote_id = ?, i.receipt_json = ?, i.last_error = ?,
+                    i.attempt_no = i.attempt_no + 1, i.updated_at = UTC_TIMESTAMP(3)
+                WHERE i.batch_id = ? AND i.row_key = ? AND i.status = 'PENDING'
+                  AND b.status = 'RUNNING' AND b.fence_token = ? AND b.lease_until > UTC_TIMESTAMP(3)
+                """, status, remoteId, receipt, error, job.id(), rowKey, job.fenceToken()) == 1;
+    }
+
+    public boolean finishClaimedBatch(BatchJob job, String status) {
+        return jdbcTemplate.update("""
+                UPDATE publish_batch SET status = ?, failure_message = NULL, lease_until = NULL,
+                    finished_at = UTC_TIMESTAMP(3), updated_at = UTC_TIMESTAMP(3)
+                WHERE id = ? AND status = 'RUNNING' AND fence_token = ? AND lease_until > UTC_TIMESTAMP(3)
+                """, status, job.id(), job.fenceToken()) == 1;
+    }
+
     public void markItemSent(long batchId, String rowKey, String remoteId, String receipt) {
         jdbcTemplate.update(
                 """
@@ -287,32 +329,6 @@ public class PublishRepository {
                 """,
                 remoteId,
                 receipt,
-                batchId,
-                rowKey);
-    }
-
-    public void markItemFailed(long batchId, String rowKey, String error) {
-        jdbcTemplate.update(
-                """
-                UPDATE publish_item
-                SET status = 'FAILED', last_error = ?,
-                    attempt_no = attempt_no + 1, updated_at = UTC_TIMESTAMP(3)
-                WHERE batch_id = ? AND row_key = ?
-                """,
-                error,
-                batchId,
-                rowKey);
-    }
-
-    public void markItemUnknown(long batchId, String rowKey, String error) {
-        jdbcTemplate.update(
-                """
-                UPDATE publish_item
-                SET status = 'UNKNOWN', last_error = ?,
-                    attempt_no = attempt_no + 1, updated_at = UTC_TIMESTAMP(3)
-                WHERE batch_id = ? AND row_key = ?
-                """,
-                error,
                 batchId,
                 rowKey);
     }
@@ -340,23 +356,21 @@ public class PublishRepository {
         if (!"PARTIAL".equals(batch.status()) && !"FAILED".equals(batch.status())) {
             return false;
         }
-        jdbcTemplate.update(
-                """
-                UPDATE publish_item
-                SET status = 'PENDING', available_at = UTC_TIMESTAMP(3),
-                    updated_at = UTC_TIMESTAMP(3)
-                WHERE batch_id = ? AND status = 'FAILED'
-                """,
-                batch.id());
-        jdbcTemplate.update(
-                """
+        int requeued = jdbcTemplate.update("""
                 UPDATE publish_batch
                 SET status = 'QUEUED', attempt_no = 0, failure_message = NULL,
                     lease_until = NULL, finished_at = NULL,
+                    next_attempt_at = NULL, mq_event_uid = NULL, updated_at = UTC_TIMESTAMP(3)
+                WHERE id = ? AND status IN ('PARTIAL', 'FAILED')
+                """, batch.id());
+        if (requeued == 0) {
+            return false;
+        }
+        jdbcTemplate.update("""
+                UPDATE publish_item SET status = 'PENDING', available_at = UTC_TIMESTAMP(3),
                     updated_at = UTC_TIMESTAMP(3)
-                WHERE id = ?
-                """,
-                batch.id());
+                WHERE batch_id = ? AND status = 'FAILED'
+                """, batch.id());
         return true;
     }
 

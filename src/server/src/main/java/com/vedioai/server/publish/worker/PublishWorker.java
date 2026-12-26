@@ -18,6 +18,7 @@ import com.vedioai.server.publish.service.PublishService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -33,6 +34,9 @@ public class PublishWorker {
     private final WorkerRunner workerRunner;
     private final JobLeaseRenewer leaseRenewer;
     private final Executor aiIoExecutor;
+
+    @Value("${vedioai.mq.enabled:false}")
+    private boolean mqEnabled;
 
     public PublishWorker(
             PublishRepository repository,
@@ -58,7 +62,7 @@ public class PublishWorker {
             initialDelayString = "3000")
     public void scheduledRun() {
         workerRunner.dispatch(
-                "publish", properties.isWorkerEnabled(), aiIoExecutor, this::runOnce);
+                "publish", properties.isWorkerEnabled() && !mqEnabled, aiIoExecutor, this::runOnce);
     }
 
     public boolean runOnce() {
@@ -66,6 +70,18 @@ public class PublishWorker {
         if (job == null) {
             return false;
         }
+        return process(job);
+    }
+
+    public void runJob(String batchUid, String eventUid) {
+        BatchJob job = repository.claimBatchByUid(batchUid, eventUid).orElse(null);
+        if (job == null) {
+            return;
+        }
+        process(job);
+    }
+
+    private boolean process(BatchJob job) {
         workerRunner.recordQueueWait("publish", job.queueWaitMs());
 
         try (JobLeaseRenewer.LeaseHandle ignored = leaseRenewer.register(
@@ -73,25 +89,24 @@ public class PublishWorker {
                 () -> repository.renewBatchLease(job.id(), job.fenceToken(), 900))) {
             List<ItemRow> pending = repository.pendingItems(job.id());
             for (ItemRow item : pending) {
+                PublishResult result;
                 try {
                     PublishPayload payload = service.payload(item.payloadJson());
-                    PublishResult result = adapter.publish(payload);
-                    switch (result.status()) {
-                        case "SENT" -> repository.markItemSent(
-                                job.id(), item.rowKey(), result.remoteId(), result.receipt());
-                        case "UNKNOWN" -> repository.markItemUnknown(
-                                job.id(), item.rowKey(), result.error());
-                        default -> repository.markItemFailed(
-                                job.id(), item.rowKey(), result.error());
-                    }
-                } catch (Exception exception) {
-                    repository.markItemFailed(job.id(), item.rowKey(), "发布执行失败");
+                    result = adapter.publish(payload);
+                } catch (RuntimeException failure) {
+                    result = PublishResult.unknown("发布结果待核对");
+                }
+                if (!repository.completeItem(job, item.rowKey(), result.status(),
+                        result.remoteId(), result.receipt(), result.error())) {
+                    return false;
                 }
             }
 
             List<ItemRow> all = repository.items(job.id());
             String status = PublishService.batchStatus(all);
-            repository.finishBatch(job.id(), status, null);
+            if (!repository.finishClaimedBatch(job, status)) {
+                return false;
+            }
             log.info("publish_batch_finished batchId={} status={}", job.batchUid(), status);
             return true;
         }

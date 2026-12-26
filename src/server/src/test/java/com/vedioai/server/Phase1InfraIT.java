@@ -52,8 +52,6 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
                 "vedioai.media.worker-enabled=false",
                 "vedioai.media.cleanup-enabled=false",
                 "vedioai.analysis.worker-enabled=false",
-                "vedioai.highlight.worker-enabled=false",
-                "vedioai.highlight.candidate-worker-enabled=false",
                 "vedioai.narration.worker-enabled=false",
                 "vedioai.artifact.cleanup-enabled=false",
                 "vedioai.publish.worker-enabled=false"

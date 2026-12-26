@@ -22,9 +22,14 @@ public class SessionGuardService {
     public static final String GUARD_ATTRIBUTE = SessionGuardService.class.getName() + ".guard";
 
     private final JdbcTemplate jdbcTemplate;
+    private final SessionGuardCache sessionGuardCache;
 
-    public SessionGuardService(JdbcTemplate jdbcTemplate) {
+    public SessionGuardService(
+            JdbcTemplate jdbcTemplate,
+            SessionGuardCache sessionGuardCache) {
+
         this.jdbcTemplate = jdbcTemplate;
+        this.sessionGuardCache = sessionGuardCache;
     }
 
     @Transactional
@@ -139,8 +144,10 @@ public class SessionGuardService {
                     id);
         }
 
+        String sessionUid = (String) row.get("session_uid");
+
         return new SessionGuardView(
-                (String) row.get("session_uid"),
+                sessionUid,
                 toInstantString(row.get("authenticated_at")),
                 toInstantString(row.get("absolute_expires_at")),
                 ((Number) row.get("auth_version")).longValue());
@@ -240,20 +247,11 @@ public class SessionGuardService {
                     WHERE id = ? AND status IN ('PENDING','ACTIVE')
                     """,
                     ((Number) row.get("id")).longValue());
+
             throw new SessionGuardException("会话已失效");
         }
 
-        jdbcTemplate.update(
-                """
-                UPDATE auth_session_guard
-                SET last_seen_at = UTC_TIMESTAMP(3), updated_at = UTC_TIMESTAMP(3)
-                WHERE id = ?
-                  AND (last_seen_at IS NULL
-                       OR last_seen_at < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 60 SECOND))
-                """,
-                ((Number) row.get("id")).longValue());
-
-        return new SessionGuardRecord(
+        SessionGuardRecord record = new SessionGuardRecord(
                 ((Number) row.get("id")).longValue(),
                 (String) row.get("session_uid"),
                 ((Number) row.get("user_id")).longValue(),
@@ -265,6 +263,32 @@ public class SessionGuardService {
                 toInstant(row.get("last_seen_at")),
                 (String) row.get("user_agent_label"),
                 (String) row.get("ip_prefix"));
+        recordSeenOrDb(record.id());
+        return record;
+    }
+
+    private void recordSeenOrDb(long guardId) {
+        if (sessionGuardCache.isEnabled()) {
+            try {
+                sessionGuardCache.recordSeen(guardId);
+                return;
+            } catch (RuntimeException ignored) {
+                // Fall back to the throttled DB update when Redis is unavailable.
+            }
+        }
+        updateLastSeenThrottled(guardId);
+    }
+
+    private void updateLastSeenThrottled(long guardId) {
+        jdbcTemplate.update(
+                """
+                UPDATE auth_session_guard
+                SET last_seen_at = UTC_TIMESTAMP(3), updated_at = UTC_TIMESTAMP(3)
+                WHERE id = ? AND status = 'ACTIVE'
+                  AND (last_seen_at IS NULL
+                       OR last_seen_at < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 60 SECOND))
+                """,
+                guardId);
     }
 
     public List<SessionGuardRecord> listActive(long userId) {
@@ -296,7 +320,7 @@ public class SessionGuardService {
 
     @Transactional
     public int revokeAll(long userId, String reason) {
-        return jdbcTemplate.update(
+        int updated = jdbcTemplate.update(
                 """
                 UPDATE auth_session_guard
                 SET status = 'REVOKED',
@@ -307,6 +331,7 @@ public class SessionGuardService {
                 """,
                 safe(reason, "ALL", 32),
                 userId);
+        return updated;
     }
 
     @Transactional
