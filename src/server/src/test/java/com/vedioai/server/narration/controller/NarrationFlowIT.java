@@ -169,6 +169,13 @@ class NarrationFlowIT extends IdentityIntegrationTestBase {
         assertEquals(200, artifacts.status(), artifacts.body());
         assertTrue(artifacts.body().contains("\"kind\":\"NARRATION_MP4\""));
         assertTrue(artifacts.body().contains("\"sourceType\":\"NARRATION_RENDER\""));
+        String artifactId = TestAccountClient.jsonString(artifacts.body(), "artifactId");
+        assertNotNull(artifactId);
+        String artifactPath = "/api/artifacts/" + artifactId;
+        var artifactDownload = client.getBytes(artifactPath + "/download");
+        assertEquals(200, artifactDownload.status());
+        assertEquals(download.body().length, artifactDownload.body().length);
+        assertEquals(204, client.delete(artifactPath + "?expectedVersion=0").status());
 
         assertEquals(404, otherClient.get("/api/narrations/" + projectId).status());
         assertEquals(404, otherClient.get(

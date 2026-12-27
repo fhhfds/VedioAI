@@ -9,10 +9,13 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
+import com.vedioai.server.media.domain.TranscriptSegment;
 import com.vedioai.server.study.domain.TranscriptChunker.TranscriptChunk;
 import com.vedioai.server.study.dto.StudyDtos.IndexJobView;
 
@@ -26,6 +29,28 @@ import org.springframework.transaction.annotation.Transactional;
 public class StudyIndexRepository {
 
     private static final int LEASE_SECONDS = 600;
+    private static final String TRANSCRIPT_VERSION =
+            "CONCAT('tv_', t.claim_fence_token, '_', t.segment_count, '_', UNIX_TIMESTAMP(t.updated_at))";
+    private static final String AUTHORIZED_CHUNKS = """
+            FROM study_index_chunk c
+            JOIN study_media_index smi ON smi.id = c.media_index_id
+                 AND smi.is_active = 1 AND smi.status = 'READY'
+            JOIN media m ON m.id = c.media_id
+            JOIN study_workspace_media wm ON wm.media_id = m.id AND wm.workspace_id = ?
+            JOIN study_workspace w ON w.id = wm.workspace_id AND w.owner_id = ? AND w.archived_at IS NULL
+            """;
+    private static final String VERIFIED_CHUNK_COLUMNS = """
+            SELECT c.chunk_uid, c.media_id, m.media_uid, m.display_name, m.duration_ms,
+                   c.index_version, smi.transcript_version, c.chunk_no,
+                   c.start_ms, c.end_ms, c.chunk_text,
+                   CASE WHEN c.granularity = 'SEGMENT' AND c.start_ms = 0 AND m.duration_ms > 0
+                          AND c.segment_start_seq = c.segment_end_seq AND c.end_ms + 1000 >= m.duration_ms
+                        THEN 'COARSE' ELSE c.granularity END AS granularity
+            """;
+    private static final String AUTHORIZED_CHUNK_FILTER = """
+            WHERE c.owner_id = ? AND m.owner_id = c.owner_id
+              AND m.status = 'READY' AND m.deleted_at IS NULL
+            """;
 
     private final JdbcTemplate jdbcTemplate;
 
@@ -250,11 +275,9 @@ public class StudyIndexRepository {
 
     public Optional<String> currentTranscriptVersion(String ownerId, long mediaId) {
         List<String> rows = jdbcTemplate.query(
-                """
-                SELECT CONCAT('tv_', claim_fence_token, '_', segment_count, '_',
-                              UNIX_TIMESTAMP(updated_at)) AS tv
-                FROM media_transcript
-                WHERE owner_id = ? AND media_id = ? AND status = 'READY'
+                "SELECT " + TRANSCRIPT_VERSION + " AS tv\n" + """
+                FROM media_transcript t
+                WHERE t.owner_id = ? AND t.media_id = ? AND t.status = 'READY'
                 """,
                 (rs, rowNum) -> rs.getString("tv"),
                 ownerId,
@@ -263,10 +286,13 @@ public class StudyIndexRepository {
     }
 
     @Transactional
-    public void replaceChunks(IndexJob job, List<TranscriptChunk> chunks) {
+    public boolean replaceChunks(IndexJob job, List<TranscriptChunk> chunks) {
+        if (!lockReadyMedia(job) || !lockRunningClaim(job)) {
+            return false;
+        }
         jdbcTemplate.update("DELETE FROM study_index_chunk WHERE media_index_id = ?", job.id());
         if (chunks.isEmpty()) {
-            return;
+            return true;
         }
         List<Object[]> batch = new ArrayList<>(chunks.size());
         for (TranscriptChunk chunk : chunks) {
@@ -293,6 +319,7 @@ public class StudyIndexRepository {
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 batch);
+        return true;
     }
 
     /**
@@ -306,13 +333,11 @@ public class StudyIndexRepository {
             String granularity,
             int chunkCount) {
 
-        List<String> mediaStatuses = jdbcTemplate.queryForList(
-                "SELECT status FROM media WHERE id = ? AND owner_id = ? AND deleted_at IS NULL FOR UPDATE",
-                String.class,
-                job.mediaId(),
-                job.ownerId());
-        if (mediaStatuses.isEmpty() || !"READY".equals(mediaStatuses.get(0))) {
+        if (!lockReadyMedia(job)) {
             return CutoverResult.rejected("MEDIA_NOT_READY");
+        }
+        if (!lockRunningClaim(job)) {
+            return CutoverResult.rejected("STALE_FENCE");
         }
         String currentTv = currentTranscriptVersion(job.ownerId(), job.mediaId()).orElse(null);
         if (currentTv == null || !currentTv.equals(transcriptVersion)) {
@@ -329,25 +354,15 @@ public class StudyIndexRepository {
                 job.mediaId(),
                 job.id());
         Integer previousVersion = previous.isEmpty() ? null : previous.get(0).indexVersion();
+        if (previousVersion != null && previousVersion >= job.indexVersion()) {
+            return CutoverResult.rejected("INDEX_SUPERSEDED");
+        }
         List<String> oldChunkUids = previous.isEmpty()
                 ? List.of()
                 : jdbcTemplate.queryForList(
                         "SELECT chunk_uid FROM study_index_chunk WHERE media_index_id = ?",
                         String.class,
                         previous.get(0).id());
-
-        // Check our row is still RUNNING with matching fence before clearing old active.
-        Integer stillRunning = jdbcTemplate.queryForObject(
-                """
-                SELECT COUNT(*) FROM study_media_index
-                WHERE id = ? AND fence_token = ? AND status = 'RUNNING'
-                """,
-                Integer.class,
-                job.id(),
-                job.fenceToken());
-        if (stillRunning == null || stillRunning == 0) {
-            return CutoverResult.rejected("STALE_FENCE");
-        }
 
         if (!previous.isEmpty()) {
             jdbcTemplate.update(
@@ -379,15 +394,33 @@ public class StudyIndexRepository {
                 job.id(),
                 job.fenceToken());
         if (updated != 1) {
-            return CutoverResult.rejected("STALE_FENCE");
+            throw new IllegalStateException("Locked index claim was not updated");
         }
         return new CutoverResult(true, null, previousVersion, oldChunkUids);
     }
 
+    private boolean lockReadyMedia(IndexJob job) {
+        return jdbcTemplate.queryForList(
+                "SELECT id FROM media WHERE id = ? AND owner_id = ? AND deleted_at IS NULL AND status = 'READY' FOR UPDATE",
+                Long.class,
+                job.mediaId(), job.ownerId()).size() == 1;
+    }
+
+    private boolean lockRunningClaim(IndexJob job) {
+        return jdbcTemplate.queryForList(
+                """
+                SELECT id FROM study_media_index
+                WHERE id = ? AND fence_token = ? AND status = 'RUNNING'
+                FOR UPDATE
+                """,
+                Long.class,
+                job.id(), job.fenceToken()).size() == 1;
+    }
+
     @Transactional
-    public void fail(IndexJob job, String code, String message) {
+    public boolean fail(IndexJob job, String code, String message) {
         String safeMsg = message == null ? null : (message.length() > 500 ? message.substring(0, 500) : message);
-        jdbcTemplate.update(
+        return jdbcTemplate.update(
                 """
                 UPDATE study_media_index
                 SET status = 'FAILED',
@@ -403,7 +436,7 @@ public class StudyIndexRepository {
                 code,
                 safeMsg,
                 job.id(),
-                job.fenceToken());
+                job.fenceToken()) == 1;
     }
 
     public boolean release(IndexJob job, int delaySeconds) {
@@ -483,28 +516,37 @@ public class StudyIndexRepository {
         if (chunkUids == null || chunkUids.isEmpty()) {
             return List.of();
         }
-        String placeholders = String.join(",", Collections.nCopies(chunkUids.size(), "?"));
-        List<Object> args = new ArrayList<>(chunkUids.size() + 3);
-        args.add(workspaceId);
-        args.add(ownerId);
-        args.add(ownerId);
-        args.addAll(chunkUids);
-        return jdbcTemplate.query(
-                """
-                SELECT c.chunk_uid, c.media_id, m.media_uid, m.display_name, m.duration_ms,
-                       c.index_version, smi.transcript_version, c.chunk_no,
-                       c.start_ms, c.end_ms, c.granularity, c.chunk_text
-                FROM study_index_chunk c
-                JOIN study_media_index smi ON smi.id = c.media_index_id
-                     AND smi.is_active = 1 AND smi.status = 'READY'
-                JOIN media m ON m.id = c.media_id
-                JOIN study_workspace_media wm ON wm.media_id = m.id AND wm.workspace_id = ?
-                JOIN study_workspace w ON w.id = wm.workspace_id AND w.owner_id = ? AND w.archived_at IS NULL
-                WHERE c.owner_id = ? AND m.owner_id = c.owner_id
-                  AND m.status = 'READY' AND m.deleted_at IS NULL
-                  AND c.chunk_uid IN (""" + placeholders + ")",
+        return jdbcTemplate.query(VERIFIED_CHUNK_COLUMNS + AUTHORIZED_CHUNKS
+                        + AUTHORIZED_CHUNK_FILTER + chunkUidFilter(chunkUids.size()),
                 (rs, rowNum) -> verifiedChunkRow(rs),
-                args.toArray());
+                chunkQueryArgs(ownerId, workspaceId, chunkUids));
+    }
+
+    public Map<String, List<TranscriptSegment>> findVerifiedSubtitles(
+            String ownerId, long workspaceId, Collection<String> chunkUids) {
+
+        if (chunkUids.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, List<TranscriptSegment>> subtitles = new LinkedHashMap<>();
+        jdbcTemplate.query("SELECT c.chunk_uid, s.seq_no, s.start_ms, s.end_ms, s.text\n"
+                        + AUTHORIZED_CHUNKS + """
+                        JOIN media_transcript t ON t.media_id = c.media_id AND t.owner_id = c.owner_id
+                             AND t.status = 'READY' AND smi.transcript_version =
+                        """ + TRANSCRIPT_VERSION + "\n" + """
+                        JOIN media_transcript_segment s ON s.media_id = t.media_id
+                             AND s.seq_no BETWEEN c.segment_start_seq AND c.segment_end_seq
+                        """ + AUTHORIZED_CHUNK_FILTER + """
+                        AND c.granularity = 'SEGMENT' AND s.start_ms >= c.start_ms AND s.end_ms <= c.end_ms
+                        AND s.end_ms > s.start_ms AND TRIM(s.text) <> ''
+                        """ + chunkUidFilter(chunkUids.size()) + " ORDER BY c.chunk_uid, s.seq_no",
+                rs -> {
+                    subtitles.computeIfAbsent(rs.getString("chunk_uid"), ignored -> new ArrayList<>()).add(
+                            new TranscriptSegment(rs.getInt("seq_no"), rs.getLong("start_ms"),
+                                    rs.getLong("end_ms"), rs.getString("text")));
+                },
+                chunkQueryArgs(ownerId, workspaceId, chunkUids));
+        return subtitles;
     }
 
     public List<VerifiedChunkRow> findNeighborChunks(
@@ -515,20 +557,9 @@ public class StudyIndexRepository {
             int minChunkNo,
             int maxChunkNo) {
 
-        return jdbcTemplate.query(
-                """
-                SELECT c.chunk_uid, c.media_id, m.media_uid, m.display_name, m.duration_ms,
-                       c.index_version, smi.transcript_version, c.chunk_no,
-                       c.start_ms, c.end_ms, c.granularity, c.chunk_text
-                FROM study_index_chunk c
-                JOIN study_media_index smi ON smi.id = c.media_index_id
-                     AND smi.is_active = 1 AND smi.status = 'READY'
-                JOIN media m ON m.id = c.media_id
-                JOIN study_workspace_media wm ON wm.media_id = m.id AND wm.workspace_id = ?
-                JOIN study_workspace w ON w.id = wm.workspace_id AND w.owner_id = ? AND w.archived_at IS NULL
-                WHERE c.owner_id = ? AND c.media_id = ? AND c.index_version = ?
+        return jdbcTemplate.query(VERIFIED_CHUNK_COLUMNS + AUTHORIZED_CHUNKS + AUTHORIZED_CHUNK_FILTER + """
+                  AND c.media_id = ? AND c.index_version = ?
                   AND c.chunk_no BETWEEN ? AND ?
-                  AND m.status = 'READY' AND m.deleted_at IS NULL
                 ORDER BY c.chunk_no ASC
                 """,
                 (rs, rowNum) -> verifiedChunkRow(rs),
@@ -539,6 +570,19 @@ public class StudyIndexRepository {
                 indexVersion,
                 Math.max(0, minChunkNo),
                 Math.max(0, maxChunkNo));
+    }
+
+    private static String chunkUidFilter(int size) {
+        return " AND c.chunk_uid IN (" + String.join(",", Collections.nCopies(size, "?")) + ")";
+    }
+
+    private static Object[] chunkQueryArgs(String ownerId, long workspaceId, Collection<String> chunkUids) {
+        List<Object> args = new ArrayList<>(chunkUids.size() + 3);
+        args.add(workspaceId);
+        args.add(ownerId);
+        args.add(ownerId);
+        args.addAll(chunkUids);
+        return args.toArray();
     }
 
     public Optional<VerifiedChunkRow> findVerifiedChunkByUid(

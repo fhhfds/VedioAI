@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import com.vedioai.server.media.domain.TranscriptSegment;
 import com.vedioai.server.study.dto.StudyDtos.CitationView;
 import com.vedioai.server.study.repository.StudyIndexRepository;
 import com.vedioai.server.study.repository.StudyIndexRepository.VerifiedChunkRow;
@@ -66,6 +67,7 @@ public class StudyCitationVerifier {
 
         List<StudyEvidenceCandidate> matchedCandidates = new ArrayList<>();
         Set<String> chunkUids = new LinkedHashSet<>();
+        Set<String> timestampedChunks = new LinkedHashSet<>();
         for (String evId : referencedIds) {
             StudyEvidenceCandidate candidate = candidates.get(evId);
             if (candidate == null) {
@@ -77,6 +79,9 @@ public class StudyCitationVerifier {
             }
             matchedCandidates.add(candidate);
             chunkUids.add(candidate.chunkUid());
+            if (candidate.segmentSeq() != null) {
+                timestampedChunks.add(candidate.chunkUid());
+            }
         }
         if (matchedCandidates.isEmpty()) {
             return new VerificationResult("INSUFFICIENT", List.of());
@@ -87,24 +92,38 @@ public class StudyCitationVerifier {
                 ownerId, workspaceId, chunkUids)) {
             liveByUid.put(row.chunkUid(), row);
         }
+        Map<String, List<TranscriptSegment>> subtitles = indexRepository.findVerifiedSubtitles(
+                ownerId, workspaceId, timestampedChunks);
 
         List<CitationView> verified = new ArrayList<>();
-        Set<String> seenChunks = new LinkedHashSet<>();
+        Set<SubtitleAnchor> seenAnchors = new LinkedHashSet<>();
         for (StudyEvidenceCandidate candidate : matchedCandidates) {
             VerifiedChunkRow live = liveByUid.get(candidate.chunkUid());
-            if (live == null) {
+            if (live == null || live.mediaId() != candidate.mediaId() || live.indexVersion() != candidate.indexVersion()
+                    || !Objects.equals(live.transcriptVersion(), candidate.transcriptVersion())) {
                 continue;
             }
-            if (live.indexVersion() != candidate.indexVersion()) {
+            Integer segmentSeq = candidate.segmentSeq();
+            long startMs = live.startMs();
+            long endMs = live.endMs();
+            String text = live.chunkText();
+            if (segmentSeq != null) {
+                TranscriptSegment subtitle = subtitles.getOrDefault(live.chunkUid(), List.of()).stream()
+                        .filter(segment -> segment.seqNo() == segmentSeq)
+                        .findFirst().orElse(null);
+                if (subtitle == null || subtitle.startMs() != candidate.startMs() || subtitle.endMs() != candidate.endMs()
+                        || !Objects.equals(subtitle.text(), candidate.text())
+                        || subtitle.startMs() < live.startMs() || subtitle.endMs() > live.endMs()) {
+                    continue;
+                }
+                startMs = subtitle.startMs();
+                endMs = subtitle.endMs();
+                text = subtitle.text();
+            } else if (!TranscriptChunker.GRANULARITY_COARSE.equals(live.granularity())) {
                 continue;
             }
-            if (!Objects.equals(live.transcriptVersion(), candidate.transcriptVersion())) {
-                continue;
-            }
-            if (!validTimeBounds(live.startMs(), live.endMs(), live.durationMs())) {
-                continue;
-            }
-            if (!seenChunks.add(live.chunkUid())) {
+            SubtitleAnchor anchor = new SubtitleAnchor(live.mediaId(), segmentSeq, segmentSeq == null ? live.chunkUid() : null);
+            if (!validTimeBounds(startMs, endMs, live.durationMs()) || !seenAnchors.add(anchor)) {
                 continue;
             }
             verified.add(new CitationView(
@@ -114,11 +133,12 @@ public class StudyCitationVerifier {
                     live.displayName(),
                     live.indexVersion(),
                     live.transcriptVersion(),
-                    live.startMs(),
-                    live.endMs(),
-                    excerpt(live.chunkText()),
+                    startMs,
+                    endMs,
+                    excerpt(text),
                     "TRANSCRIPT",
                     live.granularity(),
+                    segmentSeq,
                     true,
                     null));
         }
@@ -176,7 +196,9 @@ public class StudyCitationVerifier {
                     c.endMs(),
                     c.quote(),
                     c.sourceType(),
-                    c.granularity(),
+                    c.segmentSeq() == null && TranscriptChunker.GRANULARITY_SEGMENT.equals(c.granularity())
+                            ? "CHUNK" : c.granularity(),
+                    c.segmentSeq(),
                     clickable,
                     reason));
         }
@@ -202,5 +224,8 @@ public class StudyCitationVerifier {
     }
 
     public record VerificationResult(String evidenceStatus, List<CitationView> citations) {
+    }
+
+    private record SubtitleAnchor(long mediaId, Integer segmentSeq, String coarseChunkUid) {
     }
 }

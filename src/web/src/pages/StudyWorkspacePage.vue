@@ -37,6 +37,7 @@ import {
 } from '@/api/study'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import StudioSelect, { type SelectOption } from '@/components/common/StudioSelect.vue'
+import StudyWikiPanel from '@/components/study/StudyWikiPanel.vue'
 
 const DEFAULT_MODEL = 'deepseek-ai/DeepSeek-V3.2'
 const LEGACY_WORKSPACES_STORAGE_KEY = 'vedioai:analysis:workspaces:v1'
@@ -61,6 +62,16 @@ const loadingWorkspaceDetail = ref(false)
 const activeThreadId = ref('')
 const activeThreadDetail = ref<StudyThreadDetail | null>(null)
 const loadingThread = ref(false)
+const wikiOpen = ref(false)
+const wikiSeed = ref<{ turnId: string; question: string; answer: string; citations: StudyCitation[] }>()
+watch(activeWorkspaceId, id => { if (!id) wikiOpen.value = false; wikiSeed.value = undefined })
+
+function saveAnswer(turn: { turnId: string; question: string; answer: string | null; citations: StudyCitation[] }) {
+  if (!turn.answer) return
+  wikiSeed.value = { turnId: turn.turnId, question: turn.question, answer: turn.answer, citations: turn.citations }
+  wikiOpen.value = true
+  void nextTick(() => { if (chatScrollRef.value) chatScrollRef.value.scrollTop = 0 })
+}
 
 // Live streaming / polling turn state
 const liveTurn = ref<StudyTurn | null>(null)
@@ -1244,7 +1255,11 @@ function seekCitation(citation: StudyCitation) {
     return
   }
   pendingSeek = { mediaId: citation.mediaId, seconds }
-  activePreviewMediaId.value = citation.mediaId
+  if (activePreviewMediaId.value !== citation.mediaId) {
+    activePreviewMediaId.value = citation.mediaId
+  } else if (!playbackUrl.value && !playbackLoading.value) {
+    void loadPlayback(citation.mediaId)
+  }
 }
 
 function onComposerKeydown(event: KeyboardEvent) {
@@ -1467,7 +1482,7 @@ function formatBytes(value: number): string {
                 type="button"
                 class="thread-item"
                 :class="{ active: th.threadId === activeThreadId }"
-                @click="selectThread(th.threadId)"
+                @click="wikiOpen = false; selectThread(th.threadId)"
               >
                 <span :class="['thread-dot', { running: Boolean(th.activeTurnId) }]" aria-hidden="true"></span>
                 <span class="thread-title" :title="th.title || '新对话'">{{ th.title || '新对话' }}</span>
@@ -1592,6 +1607,8 @@ function formatBytes(value: number): string {
           </div>
 
           <div class="center-bar-right">
+            <button v-if="activeWorkspaceDetail" class="bar-text-btn" type="button" :aria-pressed="wikiOpen"
+              @click="wikiOpen = !wikiOpen">{{ wikiOpen ? '返回问答' : '课程 Wiki' }}</button>
             <div v-if="legacyLinks.length > 0" ref="legacyPopoverRef" class="legacy-wrap">
               <button
                 class="bar-text-btn"
@@ -1616,7 +1633,7 @@ function formatBytes(value: number): string {
             </div>
 
             <button
-              v-if="activeWorkspaceDetail && activeThreadId"
+              v-if="activeWorkspaceDetail && activeThreadId && !wikiOpen"
               class="bar-text-btn"
               type="button"
               @click="startNewThread()"
@@ -1646,7 +1663,10 @@ function formatBytes(value: number): string {
             <p v-if="errorMessage" class="auth-message auth-field-error" role="alert">{{ errorMessage }}</p>
 
             <!-- No Workspace Empty State -->
-            <div v-if="!activeWorkspaceDetail && !loadingWorkspaceDetail" class="chat-welcome">
+            <StudyWikiPanel v-if="wikiOpen && activeWorkspaceDetail" :key="activeWorkspaceDetail.workspaceId"
+              :workspace-id="activeWorkspaceDetail.workspaceId" :seed="wikiSeed" @seed-used="wikiSeed = undefined"
+              @seek="seekCitation" />
+            <div v-else-if="!activeWorkspaceDetail && !loadingWorkspaceDetail" class="chat-welcome">
               <div class="welcome-mark" aria-hidden="true">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
                   <path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H9a3 3 0 0 1 3 3v14a2 2 0 0 0-2-2H4.5A2.5 2.5 0 0 1 2 15.5Z" />
@@ -1727,6 +1747,8 @@ function formatBytes(value: number): string {
                       v-if="turn.evidenceStatus === 'INSUFFICIENT' && turn.status === 'COMPLETED'"
                       class="evidence-warn-pill"
                     >证据不足</span>
+                    <button v-if="turn.status === 'COMPLETED' && turn.turnId && turn.answer && turn.citations.some(c => c.clickable)"
+                      type="button" class="turn-action-btn" @click="saveAnswer(turn)">保存为卡片</button>
 
                     <button
                       v-if="turn.status === 'RUNNING' && turn.turnId"
@@ -1808,6 +1830,7 @@ function formatBytes(value: number): string {
                             </span>
                             <span class="citation-media" :title="cit.mediaTitle">{{ cit.mediaTitle }}</span>
                             <span v-if="cit.granularity === 'COARSE'" class="citation-tag coarse">粗粒度</span>
+                            <span v-else-if="cit.granularity === 'CHUNK'" class="citation-tag coarse">原分块</span>
                             <span v-if="!cit.clickable" class="citation-tag unavailable">
                               {{ unavailableReasonLabel(cit.unavailableReason) }}
                             </span>
@@ -1834,7 +1857,7 @@ function formatBytes(value: number): string {
         </div>
 
         <!-- Bottom Composer Dock -->
-        <div class="composer-dock">
+        <div v-if="!wikiOpen" class="composer-dock">
           <div class="composer-box">
             <textarea
               v-model="composerText"

@@ -15,6 +15,10 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 public class ArtifactRepository {
+    private static final String SCOPES = """
+            FROM artifact a LEFT JOIN media m ON m.id = a.media_id
+            LEFT JOIN study_workspace w ON w.id = a.workspace_id
+            """;
 
     private final JdbcTemplate jdbcTemplate;
 
@@ -34,18 +38,34 @@ public class ArtifactRepository {
             long sizeBytes,
             Timestamp retainUntil) {
 
+        insert(ownerId, mediaId, null, kind, sourceType, sourceUid, objectKey, contentType, fileName, sizeBytes, retainUntil);
+    }
+
+    public String registerCourseAudio(String ownerId, long workspaceId, String sourceUid, String objectKey,
+            String fileName, long sizeBytes, Timestamp retainUntil) {
+        insert(ownerId, null, workspaceId, "AUDIO_MP3", "STUDY_AUDIO", sourceUid,
+                objectKey, "audio/mpeg", fileName, sizeBytes, retainUntil);
+        return jdbcTemplate.queryForObject("""
+                SELECT artifact_uid FROM artifact WHERE owner_id = ? AND source_type = 'STUDY_AUDIO' AND source_uid = ?
+                """, String.class, ownerId, sourceUid);
+    }
+
+    private void insert(String ownerId, Long mediaId, Long workspaceId, String kind, String sourceType, String sourceUid,
+            String objectKey, String contentType, String fileName, long sizeBytes, Timestamp retainUntil) {
+
         jdbcTemplate.update(
                 """
                 INSERT INTO artifact
-                    (artifact_uid, owner_id, media_id, kind, source_type, source_uid,
+                    (artifact_uid, owner_id, media_id, workspace_id, kind, source_type, source_uid,
                      object_key, content_type, file_name, size_bytes, status,
                      retain_until, cleanup_state)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'READY', ?, 'NONE')
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'READY', ?, 'NONE')
                 ON DUPLICATE KEY UPDATE artifact_uid = artifact_uid
                 """,
                 "art_" + UUID.randomUUID().toString().replace("-", ""),
                 ownerId,
                 mediaId,
+                workspaceId,
                 kind,
                 sourceType,
                 sourceUid,
@@ -59,12 +79,11 @@ public class ArtifactRepository {
     public Optional<ArtifactRow> find(String ownerId, String artifactUid) {
         List<ArtifactRow> rows = jdbcTemplate.query(
                 """
-                SELECT a.id, a.artifact_uid, m.media_uid, m.display_name,
+                SELECT a.id, a.artifact_uid, m.media_uid, m.display_name, w.workspace_uid, w.name AS workspace_name,
                        a.kind, a.source_type, a.source_uid, a.file_name,
                        a.size_bytes, a.content_type, a.status, a.version,
                        a.object_key, a.created_at
-                FROM artifact a
-                JOIN media m ON m.id = a.media_id
+                """ + SCOPES + """
                 WHERE a.owner_id = ? AND a.artifact_uid = ?
                 """,
                 (rs, rowNum) -> row(rs),
@@ -77,22 +96,21 @@ public class ArtifactRepository {
             String ownerId,
             String kind,
             String mediaUid,
+            String workspaceUid,
             int page,
             int pageSize) {
 
         List<Object> args = new ArrayList<>();
-        String where = where(ownerId, kind, mediaUid, args);
+        String where = where(ownerId, kind, mediaUid, workspaceUid, args);
         args.add(pageSize);
         args.add((page - 1) * pageSize);
         return jdbcTemplate.query(
                 """
-                SELECT a.id, a.artifact_uid, m.media_uid, m.display_name,
+                SELECT a.id, a.artifact_uid, m.media_uid, m.display_name, w.workspace_uid, w.name AS workspace_name,
                        a.kind, a.source_type, a.source_uid, a.file_name,
                        a.size_bytes, a.content_type, a.status, a.version,
                        a.object_key, a.created_at
-                FROM artifact a
-                JOIN media m ON m.id = a.media_id
-                """ + where + """
+                """ + SCOPES + where + """
                 ORDER BY a.created_at DESC, a.id DESC
                 LIMIT ? OFFSET ?
                 """,
@@ -100,12 +118,11 @@ public class ArtifactRepository {
                 args.toArray());
     }
 
-    public long count(String ownerId, String kind, String mediaUid) {
+    public long count(String ownerId, String kind, String mediaUid, String workspaceUid) {
         List<Object> args = new ArrayList<>();
-        String where = where(ownerId, kind, mediaUid, args);
+        String where = where(ownerId, kind, mediaUid, workspaceUid, args);
         Long total = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM artifact a JOIN media m ON m.id = a.media_id "
-                        + where,
+                "SELECT COUNT(*) " + SCOPES + where,
                 Long.class,
                 args.toArray());
         return total == null ? 0 : total;
@@ -266,6 +283,7 @@ public class ArtifactRepository {
             String ownerId,
             String kind,
             String mediaUid,
+            String workspaceUid,
             List<Object> args) {
 
         StringBuilder where = new StringBuilder(
@@ -279,6 +297,10 @@ public class ArtifactRepository {
             where.append(" AND m.media_uid = ?");
             args.add(mediaUid);
         }
+        if (workspaceUid != null && !workspaceUid.isBlank()) {
+            where.append(" AND w.workspace_uid = ?");
+            args.add(workspaceUid);
+        }
         return where.toString();
     }
 
@@ -288,6 +310,8 @@ public class ArtifactRepository {
                 rs.getString("artifact_uid"),
                 rs.getString("media_uid"),
                 rs.getString("display_name"),
+                rs.getString("workspace_uid"),
+                rs.getString("workspace_name"),
                 rs.getString("kind"),
                 rs.getString("source_type"),
                 rs.getString("source_uid"),
@@ -309,6 +333,8 @@ public class ArtifactRepository {
             String artifactUid,
             String mediaUid,
             String mediaName,
+            String workspaceUid,
+            String workspaceName,
             String kind,
             String sourceType,
             String sourceUid,

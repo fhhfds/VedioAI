@@ -38,7 +38,9 @@ public class StudyAiConfig {
                 .baseUrl(properties.getEmbeddingBaseUrl())
                 .apiKey(apiKey)
                 .modelName(properties.getEmbeddingModel())
-                .dimensions(properties.getEmbeddingDimension())
+                // BGE-M3 has fixed output dimensions and SiliconFlow rejects a dimensions override.
+                .dimensions("BAAI/bge-m3".equals(properties.getEmbeddingModel())
+                        ? null : properties.getEmbeddingDimension())
                 .timeout(properties.getToolTimeout().multipliedBy(3))
                 .maxRetries(1)
                 .build();

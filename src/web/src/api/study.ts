@@ -99,7 +99,8 @@ export interface StudyCitation {
   endMs: number
   quote: string
   sourceType: 'TRANSCRIPT'
-  granularity: 'SEGMENT' | 'COARSE'
+  granularity: 'SEGMENT' | 'COARSE' | 'CHUNK'
+  segmentSeq?: number | null
   clickable: boolean
   unavailableReason: StudyCitationUnavailableReason | null
 }

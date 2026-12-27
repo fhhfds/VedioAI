@@ -398,11 +398,6 @@ async function onUploaded() {
   await load()
 }
 
-function jumpToNarration(mediaId: string) {
-  closeDetail()
-  void router.push({ name: 'narration', query: { mediaId } })
-}
-
 async function openCourseDialog(item: { mediaId: string; displayName: string }) {
   courseTarget.value = item
   courseDialogOpen.value = true
@@ -906,15 +901,9 @@ function coverTone(id: string, status: MediaStatus) {
           <div v-if="view === 'grid'" class="cover-actions">
             <button
               type="button"
-              class="cover-chip amber"
+              class="cover-chip"
               @click.stop="openCourseDialog(item)"
             >加入课程</button>
-            <button
-              v-if="item.status === 'READY'"
-              type="button"
-              class="cover-chip"
-              @click.stop="jumpToNarration(item.mediaId)"
-            >AI 解说</button>
           </div>
 
           <button
@@ -976,12 +965,6 @@ function coverTone(id: string, status: MediaStatus) {
             class="btn-ghost list-chip"
             @click.stop="openCourseDialog(item)"
           >加入课程</button>
-          <button
-            v-if="item.status === 'READY'"
-            type="button"
-            class="btn-ghost list-chip"
-            @click.stop="jumpToNarration(item.mediaId)"
-          >AI 解说</button>
         </div>
       </article>
     </section>
@@ -1072,12 +1055,6 @@ function coverTone(id: string, status: MediaStatus) {
                   class="primary"
                   @click="openCourseDialog(detail)"
                 >加入课程</button>
-                <button
-                  v-if="detail.status === 'READY'"
-                  type="button"
-                  class="btn-ghost"
-                  @click="jumpToNarration(detail.mediaId)"
-                >AI 解说 →</button>
               </div>
 
               <section class="facts-section">
@@ -1771,28 +1748,18 @@ function coverTone(id: string, status: MediaStatus) {
 
 .cover-chip {
   padding: 4px 8px;
-  border: 1px solid rgb(255 255 255 / 18%);
+  border: 1px solid transparent;
   border-radius: 6px;
-  background: rgb(12 12 16 / 74%);
-  color: #f4f4f6;
+  background: rgb(232 160 62 / 94%);
+  color: #140e04;
   font-size: 11px;
   font-weight: 560;
   backdrop-filter: blur(8px);
   cursor: pointer;
-  transition: filter 140ms ease, background-color 140ms ease;
+  transition: filter 140ms ease;
 }
 
 .cover-chip:hover {
-  background: rgb(255 255 255 / 20%);
-}
-
-.cover-chip.amber {
-  border-color: transparent;
-  background: rgb(232 160 62 / 94%);
-  color: #140e04;
-}
-
-.cover-chip.amber:hover {
   filter: brightness(1.08);
 }
 

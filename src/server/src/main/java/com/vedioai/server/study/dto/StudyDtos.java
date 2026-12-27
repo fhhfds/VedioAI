@@ -150,6 +150,7 @@ public final class StudyDtos {
             String quote,
             String sourceType,
             String granularity,
+            Integer segmentSeq,
             boolean clickable,
             String unavailableReason) {
     }

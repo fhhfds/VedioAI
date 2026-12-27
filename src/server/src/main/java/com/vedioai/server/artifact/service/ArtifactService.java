@@ -20,7 +20,7 @@ import org.springframework.stereotype.Service;
 public class ArtifactService {
 
     private static final Set<String> KINDS = Set.of(
-            "HIGHLIGHT_ZIP", "NARRATION_MP4", "SUBTITLE", "EDL");
+            "HIGHLIGHT_ZIP", "NARRATION_MP4", "SUBTITLE", "EDL", "AUDIO_MP3");
 
     private final ArtifactRepository repository;
     private final ArtifactProperties properties;
@@ -41,10 +41,6 @@ public class ArtifactService {
             String fileName,
             long sizeBytes) {
 
-        Timestamp retainUntil = properties.getRetentionDays() <= 0
-                ? null
-                : Timestamp.from(Instant.now().plus(
-                        Duration.ofDays(properties.getRetentionDays())));
         repository.register(
                 ownerId,
                 mediaId,
@@ -55,13 +51,24 @@ public class ArtifactService {
                 contentType,
                 fileName,
                 sizeBytes,
-                retainUntil);
+                retentionDeadline());
+    }
+
+    public String registerCourseAudio(String ownerId, long workspaceId, String sourceUid, String objectKey,
+            String fileName, long sizeBytes) {
+        return repository.registerCourseAudio(ownerId, workspaceId, sourceUid, objectKey, fileName, sizeBytes, retentionDeadline());
+    }
+
+    private Timestamp retentionDeadline() {
+        return properties.getRetentionDays() <= 0 ? null : Timestamp.from(
+                Instant.now().plus(Duration.ofDays(properties.getRetentionDays())));
     }
 
     public ArtifactPage list(
             String ownerId,
             String kind,
             String mediaId,
+            String workspaceId,
             int page,
             int pageSize) {
 
@@ -69,7 +76,7 @@ public class ArtifactService {
         int safePage = Math.max(1, page);
         int safePageSize = Math.max(1, Math.min(50, pageSize));
         List<ArtifactView> items = repository.list(
-                        ownerId, normalizedKind, mediaId, safePage, safePageSize)
+                        ownerId, normalizedKind, mediaId, workspaceId, safePage, safePageSize)
                 .stream()
                 .map(this::view)
                 .toList();
@@ -77,7 +84,7 @@ public class ArtifactService {
                 items,
                 safePage,
                 safePageSize,
-                repository.count(ownerId, normalizedKind, mediaId));
+                repository.count(ownerId, normalizedKind, mediaId, workspaceId));
     }
 
     public ArtifactView get(String ownerId, String artifactId) {
@@ -122,6 +129,8 @@ public class ArtifactService {
                 row.artifactUid(),
                 row.mediaUid(),
                 row.mediaName(),
+                row.workspaceUid(),
+                row.workspaceName(),
                 row.kind(),
                 row.sourceType(),
                 row.sourceUid(),

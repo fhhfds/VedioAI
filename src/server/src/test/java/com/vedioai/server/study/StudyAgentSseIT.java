@@ -15,6 +15,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -41,6 +42,9 @@ import com.vedioai.server.study.StudyTestFixtures.DeterministicEmbeddingModel;
 import com.vedioai.server.study.StudyTestFixtures.SseEvent;
 import com.vedioai.server.study.StudyTestFixtures.SseHttpResult;
 import com.vedioai.server.study.config.StudyProperties;
+import com.vedioai.server.study.exception.StudyApiException;
+import com.vedioai.server.study.service.ModelGovernanceService;
+import com.vedioai.server.study.service.ModelGovernanceService.UsageReservation;
 import com.vedioai.server.study.worker.StudyIndexWorker;
 import com.vedioai.server.study.worker.StudyTurnSweepWorker;
 
@@ -102,6 +106,9 @@ class StudyAgentSseIT extends IdentityIntegrationTestBase {
     private StudyProperties studyProperties;
 
     @Autowired
+    private ModelGovernanceService governanceService;
+
+    @Autowired
     private DeterministicEmbeddingModel testEmbeddingModel;
 
     @Autowired
@@ -112,6 +119,7 @@ class StudyAgentSseIT extends IdentityIntegrationTestBase {
         testEmbeddingModel.setArtificialDelayMs(0L);
         testChatModel.reset();
         studyProperties.setDailyTokenLimit(200_000L);
+        studyProperties.setMaxConcurrentCalls(4);
     }
 
     @TestConfiguration
@@ -131,6 +139,57 @@ class StudyAgentSseIT extends IdentityIntegrationTestBase {
     }
 
     @Test
+    void sharedProviderCapAdmitsOnlyOneOfTwoConcurrentOwnersAndReleasesOnSettlement() throws Exception {
+        RegisteredUser ownerA = registerUser("共享配额用户A");
+        RegisteredUser ownerB = registerUser("共享配额用户B");
+        String ref = UUID.randomUUID().toString();
+        String originalGroup = studyProperties.getQuotaGroup();
+        studyProperties.setQuotaGroup("test-" + ref);
+        studyProperties.setMaxConcurrentCalls(1);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            Future<UsageReservation> first = pool.submit(() -> reserveAtBarrier(ownerA.userId(), ref, ready, start));
+            Future<UsageReservation> second = pool.submit(() -> reserveAtBarrier(ownerB.userId(), ref, ready, start));
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            start.countDown();
+            UsageReservation firstResult = first.get(5, TimeUnit.SECONDS);
+            UsageReservation secondResult = second.get(5, TimeUnit.SECONDS);
+            assertTrue((firstResult == null) != (secondResult == null), "Exactly one reservation must succeed");
+
+            String rejectedOwner = firstResult == null ? ownerA.userId() : ownerB.userId();
+            studyProperties.setQuotaGroup("other-" + ref);
+            UsageReservation separate = governanceService.reserve(
+                    rejectedOwner, "STUDY_INDEX", ref, "STUDY_EMBEDDING", "embedding", 100, null);
+            governanceService.settleFailed(separate, "TEST_FINISHED");
+
+            studyProperties.setQuotaGroup("test-" + ref);
+            governanceService.settleSucceeded(firstResult == null ? secondResult : firstResult, 10, 5, 15, "ACTUAL");
+            UsageReservation afterSettlement = governanceService.reserve(
+                    rejectedOwner, "STUDY_INDEX", ref, "STUDY_EMBEDDING", "embedding", 100, null);
+            assertNotNull(afterSettlement);
+        } finally {
+            governanceService.settleReservedByRef("STUDY_INDEX", ref, "FAILED", "TEST_FINISHED");
+            studyProperties.setQuotaGroup(originalGroup);
+            studyProperties.setMaxConcurrentCalls(4);
+        }
+    }
+
+    private UsageReservation reserveAtBarrier(String owner, String ref, CountDownLatch ready, CountDownLatch start)
+            throws InterruptedException {
+        ready.countDown();
+        assertTrue(start.await(5, TimeUnit.SECONDS));
+        try {
+            return governanceService.reserve(owner, "STUDY_INDEX", ref, "STUDY_EMBEDDING", "embedding", 100, null);
+        } catch (StudyApiException limited) {
+            assertEquals("CONCURRENCY_LIMIT_EXCEEDED", limited.getCode());
+            assertEquals(429, limited.getStatus().value());
+            return null;
+        }
+    }
+
+    @Test
     void crossEpisodeRetrievalNoiseIsolationPermissionsOldVersionNoEvidenceAndHistoryClickability()
             throws Exception {
 
@@ -142,7 +201,7 @@ class StudyAgentSseIT extends IdentityIntegrationTestBase {
         // Course A (User A): Episode 1 (Gradient Descent) + Episode 2 (Regularization)
         String ep1 = createIndexedMedia(userA.userId(), "第1讲-梯度下降.mp4", 120_000L, List.of(
                 new TranscriptSegment(0, 0L, 45_000L, "第1讲核心：梯度下降沿着负梯度方向更新参数，学习率控制步长。"),
-                new TranscriptSegment(1, 45_000L, 95_000L, "学习率过大会导致损失函数在最优点附近震荡发散。")));
+                new TranscriptSegment(1, 45_000L, 85_000L, "学习率过大会导致损失函数在最优点附近震荡发散。")));
         String ep2 = createIndexedMedia(userA.userId(), "第2讲-正则化.mp4", 120_000L, List.of(
                 new TranscriptSegment(0, 0L, 50_000L, "第2讲核心：L2正则化通过权重衰减抑制模型过拟合。"),
                 new TranscriptSegment(1, 50_000L, 100_000L, "验证集误差上升而训练误差下降说明出现过拟合。")));
@@ -160,7 +219,8 @@ class StudyAgentSseIT extends IdentityIntegrationTestBase {
 
         String threadA = createThread(clientA, wsA, "跨集问答会话");
 
-        // 1. Cross-episode question spanning ep1 + ep2 with noise in same Redis index.
+        // One supplier slot still allows chat, embedding and the follow-up chat to run in sequence.
+        studyProperties.setMaxConcurrentCalls(1);
         SseHttpResult crossResp = StudyTestFixtures.postSse(
                 port,
                 clientA,
@@ -182,13 +242,29 @@ class StudyAgentSseIT extends IdentityIntegrationTestBase {
         JsonNode doneNode = lastEventJson(crossResp.events(), "done");
         assertEquals("COMPLETED", doneNode.path("status").asText());
         assertEquals("VERIFIED", doneNode.path("evidenceStatus").asText());
+        String turnUid = doneNode.path("turnId").asText();
+        assertTrue(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM ai_token_usage WHERE ref_uid = ? AND scenario = 'STUDY_CHAT' AND status = 'SUCCEEDED'",
+                Integer.class, turnUid) >= 2);
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM ai_token_usage WHERE ref_uid = ? AND status = 'RESERVED'",
+                Integer.class, turnUid));
         JsonNode citations = doneNode.path("citations");
         Set<String> citedMediaIds = new LinkedHashSet<>();
+        Map<Integer, JsonNode> ep1Citations = new LinkedHashMap<>();
         for (JsonNode c : citations) {
             citedMediaIds.add(c.path("mediaId").asText());
             assertTrue(c.path("clickable").asBoolean());
             assertTrue(c.path("unavailableReason").isNull());
+            if (ep1.equals(c.path("mediaId").asText())) {
+                ep1Citations.put(c.path("segmentSeq").asInt(-1), c);
+            }
         }
+        assertEquals(Set.of(0, 1), ep1Citations.keySet());
+        assertEquals(ep1Citations.get(0).path("chunkUid"), ep1Citations.get(1).path("chunkUid"));
+        assertEquals(45_000L, ep1Citations.get(1).path("startMs").asLong());
+        assertEquals(85_000L, ep1Citations.get(1).path("endMs").asLong());
+        assertEquals("学习率过大会导致损失函数在最优点附近震荡发散。", ep1Citations.get(1).path("quote").asText());
         assertTrue(citedMediaIds.contains(ep1), "Expected ep1 citation, got: " + citations);
         assertTrue(citedMediaIds.contains(ep2), "Expected ep2 citation, got: " + citations);
         assertFalse(citedMediaIds.contains(noiseSameUser), "Leaked same-user other course!");
@@ -245,7 +321,9 @@ class StudyAgentSseIT extends IdentityIntegrationTestBase {
         assertEquals(200, noEvResp.status(), noEvResp.rawBody());
         JsonNode noEvDone = lastEventJson(noEvResp.events(), "done");
         assertEquals("INSUFFICIENT", noEvDone.path("evidenceStatus").asText());
+        assertEquals("当前课程字幕没有足够证据回答这个问题。", noEvDone.path("answer").asText());
         assertEquals(0, noEvDone.path("citations").size());
+        assertTrue(noEvDone.path("toolSteps").get(0).path("hitCount").asInt() > 0);
 
         // 5. Remove ep2 from workspace & delete ep1 -> historical citations preserve metadata but become unclickable!
         TestAccountClient.Response wsUpdate = clientA.put(
@@ -679,7 +757,7 @@ class StudyAgentSseIT extends IdentityIntegrationTestBase {
 
             String answer;
             if (question.contains("[NO_EVIDENCE]")) {
-                answer = "当前课程视频中未包含有关 Kubernetes CNI 插件的足够证据。";
+                answer = "当前课程字幕没有足够证据回答这个问题。\n课程中只包含机器学习背景[ev_1]。";
             } else if (question.contains("[UNAUTH_TOOL]")) {
                 String validRef = seenEvIds.isEmpty() ? "" : "[" + seenEvIds.iterator().next() + "]";
                 answer = "仅依据合法课程片段" + validRef + "作答，附加测试编造标记[ev_99]。";

@@ -47,9 +47,13 @@ public class ModelGovernanceService {
             int reserveTokens,
             String traceId) {
 
+        String provider = properties.getProvider();
+        String quotaGroup = properties.getQuotaGroup();
         usageRepository.lockOwnerGuard(ownerId);
-        int inFlight = usageRepository.countInFlight(ownerId);
-        if (inFlight >= properties.getMaxConcurrentCalls()) {
+        usageRepository.lockProviderQuotaGuard(provider, quotaGroup);
+        int limit = properties.getMaxConcurrentCalls();
+        if (usageRepository.countInFlight(ownerId) >= limit
+                || usageRepository.countProviderInFlight(provider, quotaGroup) >= limit) {
             throw new StudyApiException(
                     HttpStatus.TOO_MANY_REQUESTS,
                     "CONCURRENCY_LIMIT_EXCEEDED",
@@ -71,8 +75,8 @@ public class ModelGovernanceService {
                 refType,
                 refUid,
                 scenario,
-                properties.getProvider(),
-                properties.getQuotaGroup(),
+                provider,
+                quotaGroup,
                 model,
                 properties.getConfigVersion(),
                 safeReserve,

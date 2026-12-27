@@ -18,12 +18,31 @@ public class AiTokenUsageRepository {
 
     public void lockOwnerGuard(String ownerId) {
         jdbcTemplate.update(
-                "INSERT IGNORE INTO owner_media_guard (owner_id) VALUES (?)",
+                "INSERT INTO owner_media_guard (owner_id) VALUES (?) ON DUPLICATE KEY UPDATE owner_id = owner_id",
                 ownerId);
-        jdbcTemplate.queryForList(
-                "SELECT owner_id FROM owner_media_guard WHERE owner_id = ? FOR UPDATE",
-                String.class,
-                ownerId);
+    }
+
+    public void lockProviderQuotaGuard(String provider, String quotaGroup) {
+        jdbcTemplate.update(
+                """
+                INSERT INTO study_provider_quota_guard (provider, quota_group) VALUES (?, ?)
+                ON DUPLICATE KEY UPDATE quota_group = quota_group
+                """,
+                provider,
+                quotaGroup);
+    }
+
+    public int countProviderInFlight(String provider, String quotaGroup) {
+        return jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*)
+                FROM ai_token_usage
+                WHERE provider = ? AND quota_group = ? AND status = 'RESERVED'
+                  AND created_at >= DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 15 MINUTE)
+                """,
+                Integer.class,
+                provider,
+                quotaGroup);
     }
 
     public int countInFlight(String ownerId) {

@@ -1,6 +1,7 @@
 package com.vedioai.server.study;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -13,6 +14,7 @@ import com.vedioai.server.auth.controller.TestAccountClient;
 import com.vedioai.server.media.domain.TranscriptSegment;
 import com.vedioai.server.media.service.MediaDeleteService;
 import com.vedioai.server.study.StudyTestFixtures.DeterministicEmbeddingModel;
+import com.vedioai.server.study.repository.StudyIndexRepository;
 import com.vedioai.server.study.service.StudyIndexService;
 import com.vedioai.server.study.service.StudyVectorStore;
 import com.vedioai.server.study.worker.StudyIndexWorker;
@@ -56,6 +58,9 @@ class StudyIndexingAndRecoveryIT extends IdentityIntegrationTestBase {
     private StudyIndexService indexService;
 
     @Autowired
+    private StudyIndexRepository indexRepository;
+
+    @Autowired
     private StudyVectorStore vectorStore;
 
     @Autowired
@@ -68,6 +73,66 @@ class StudyIndexingAndRecoveryIT extends IdentityIntegrationTestBase {
         EmbeddingModel testEmbeddingModel() {
             return new DeterministicEmbeddingModel(1024);
         }
+    }
+
+    @Test
+    void lateOlderRebuildCannotReplaceNewerPublishedVersion() throws Exception {
+        RegisteredUser user = registerUser("乱序重建用户");
+        TestAccountClient client = loggedIn(user.email(), user.password());
+        String mediaUid = Phase2TestFixtures.createReadyMedia(jdbcTemplate, user.userId(), "乱序重建.mp4");
+        long mediaId = StudyTestFixtures.mediaInternalId(jdbcTemplate, mediaUid);
+        StudyTestFixtures.updateMediaDuration(jdbcTemplate, mediaUid, 90_000L);
+        StudyTestFixtures.seedReadyTranscript(jdbcTemplate, user.userId(), mediaId, 90_000L, List.of(
+                new TranscriptSegment(0, 0L, 45_000L, "课程第一段。"),
+                new TranscriptSegment(1, 45_000L, 90_000L, "课程第二段。")));
+
+        TestAccountClient.Response created = client.post("/api/study/workspaces",
+                "{\"name\":\"乱序重建课\",\"mediaIds\":[\"" + mediaUid + "\"]}");
+        assertEquals(201, created.status(), created.body());
+        String workspaceUid = objectMapper.readTree(created.body()).path("data").path("workspaceId").asText();
+        String olderUid = indexRepository.findInFlightJob(mediaId).orElseThrow().indexJobUid();
+        TestAccountClient.Response rebuilt = client.post(
+                "/api/study/workspaces/" + workspaceUid + "/media/" + mediaUid + "/index-jobs",
+                "{\"forceRebuild\":true}");
+        assertEquals(202, rebuilt.status(), rebuilt.body());
+        String newerUid = objectMapper.readTree(rebuilt.body()).path("data").path("indexJobId").asText();
+
+        indexWorker.runJob(newerUid, null);
+        var published = indexRepository.findActiveIndex(mediaId).orElseThrow();
+        assertEquals(2, published.indexVersion());
+        indexWorker.runJob(olderUid, null);
+        indexWorker.runJob(olderUid, null);
+
+        assertEquals(newerUid, indexRepository.findActiveIndex(mediaId).orElseThrow().indexJobUid());
+        assertEquals("INDEX_SUPERSEDED", indexRepository.findByJobUid(user.userId(), olderUid)
+                .orElseThrow().failureCode());
+        assertTrue(published.chunkCount() > 0);
+        assertEquals(published.chunkCount(), vectorStore.countByMediaVer(user.userId(), mediaUid + "_v2"));
+        assertEquals(0L, vectorStore.countByMediaVer(user.userId(), mediaUid + "_v1"));
+    }
+
+    @Test
+    void claimLostToRetryCannotReplaceItsPublishedChunks() {
+        RegisteredUser user = registerUser("索引租约接管用户");
+        String mediaUid = Phase2TestFixtures.createReadyMedia(jdbcTemplate, user.userId(), "租约接管.mp4");
+        long mediaId = StudyTestFixtures.mediaInternalId(jdbcTemplate, mediaUid);
+        StudyTestFixtures.updateMediaDuration(jdbcTemplate, mediaUid, 90_000L);
+        StudyTestFixtures.seedReadyTranscript(jdbcTemplate, user.userId(), mediaId, 90_000L, List.of(
+                new TranscriptSegment(0, 0L, 45_000L, "租约接管保留新分块。")));
+
+        var queued = indexRepository.insertQueuedJob(user.userId(), mediaId, mediaUid, "test", 1024);
+        var stale = indexRepository.claimByUid(queued.indexJobUid(), null).orElseThrow();
+        jdbcTemplate.update(
+                "UPDATE study_media_index SET lease_until = DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 1 SECOND) WHERE id = ?",
+                stale.id());
+        indexWorker.runJob(queued.indexJobUid(), null);
+
+        var active = indexRepository.findActiveIndex(mediaId).orElseThrow();
+        assertTrue(active.chunkCount() > 0);
+        assertFalse(indexRepository.replaceChunks(stale, List.of()));
+        assertEquals(active.chunkCount(), jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM study_index_chunk WHERE media_index_id = ?", Integer.class, active.id()));
+        assertEquals(active.chunkCount(), vectorStore.countByMediaVer(user.userId(), mediaUid + "_v1"));
     }
 
     @Test
@@ -87,16 +152,15 @@ class StudyIndexingAndRecoveryIT extends IdentityIntegrationTestBase {
         long m1 = StudyTestFixtures.mediaInternalId(jdbcTemplate, mediaWithTranscript);
         long m3 = StudyTestFixtures.mediaInternalId(jdbcTemplate, mediaCoarse);
         StudyTestFixtures.updateMediaDuration(jdbcTemplate, mediaWithTranscript, 120_000L);
-        StudyTestFixtures.updateMediaDuration(jdbcTemplate, mediaCoarse, 180_000L);
+        StudyTestFixtures.updateMediaDuration(jdbcTemplate, mediaCoarse, 60_000L);
 
         StudyTestFixtures.seedReadyTranscript(jdbcTemplate, user.userId(), m1, 120_000L, List.of(
                 new TranscriptSegment(0, 0L, 30_000L, "单向链表的节点包含数据域与后继指针。"),
                 new TranscriptSegment(1, 30_000L, 60_000L, "头插法插入节点的时间复杂度是O(1)。"),
                 new TranscriptSegment(2, 60_000L, 95_000L, "双向链表支持前后双向遍历与删除。"),
                 new TranscriptSegment(3, 95_000L, 120_000L, "循环链表将尾节点指向头节点。")));
-        StudyTestFixtures.seedReadyTranscript(jdbcTemplate, user.userId(), m3, 180_000L, List.of(
-                new TranscriptSegment(0, 0L, 180_000L,
-                        "这是一段只有整段文本没有细分句级时间戳的课程转写内容。".repeat(30))));
+        StudyTestFixtures.seedReadyTranscript(jdbcTemplate, user.userId(), m3, 60_000L, List.of(
+                new TranscriptSegment(0, 0L, 60_000L, "这是没有句级时间戳的整段课程转写。")));
 
         TestAccountClient.Response created = client.post(
                 "/api/study/workspaces",
@@ -127,6 +191,13 @@ class StudyIndexingAndRecoveryIT extends IdentityIntegrationTestBase {
 
         assertEquals("READY", members.get(2).path("indexStatus").asText());
         assertEquals("COARSE", members.get(2).path("transcriptGranularity").asText());
+        String legacyChunk = jdbcTemplate.queryForObject(
+                "SELECT chunk_uid FROM study_index_chunk WHERE media_id = ?", String.class, m3);
+        long workspaceRowId = jdbcTemplate.queryForObject(
+                "SELECT id FROM study_workspace WHERE workspace_uid = ?", Long.class, workspaceId);
+        jdbcTemplate.update("UPDATE study_index_chunk SET granularity = 'SEGMENT' WHERE chunk_uid = ?", legacyChunk);
+        assertEquals("COARSE", indexRepository.findVerifiedChunkByUid(user.userId(), workspaceRowId, legacyChunk)
+                .orElseThrow().granularity());
 
         // Duplicate delivery / re-run of already READY job does not duplicate vectors.
         String v1JobUid = members.get(0).path("indexJobId").asText();

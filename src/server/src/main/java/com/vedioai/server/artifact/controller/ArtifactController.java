@@ -17,6 +17,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.constraints.Size;
 
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpRange;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -25,6 +26,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
@@ -52,6 +54,7 @@ public class ArtifactController {
     public ApiResponse<ArtifactPage> list(
             @RequestParam(required = false) String kind,
             @RequestParam(required = false) String mediaId,
+            @RequestParam(required = false) String workspaceId,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int pageSize,
             HttpServletRequest request,
@@ -60,7 +63,7 @@ public class ArtifactController {
         response.setHeader("Cache-Control", "no-store");
         CurrentActor actor = currentActorProvider.requireCurrentActor();
         return new ApiResponse<>(
-                artifactService.list(actor.ownerId(), kind, mediaId, page, pageSize),
+                artifactService.list(actor.ownerId(), kind, mediaId, workspaceId, page, pageSize),
                 TraceIdFilter.traceId(request));
     }
 
@@ -93,15 +96,43 @@ public class ArtifactController {
         headers.setContentDispositionFormData("attachment", artifact.fileName());
         headers.setCacheControl("no-store");
 
-        StreamingResponseBody body = output -> {
-            try (InputStream input = fileStore.openRange(
-                    artifact.objectKey(), 0, artifact.sizeBytes())) {
+        return ResponseEntity.ok().headers(headers).body(stream(artifact, 0, artifact.sizeBytes()));
+    }
+
+    @GetMapping("/{artifactId}/audio")
+    public ResponseEntity<StreamingResponseBody> playAudio(
+            @PathVariable @Size(min = 1, max = 128) String artifactId,
+            @RequestHeader(value = HttpHeaders.RANGE, required = false) String range) {
+        CurrentActor actor = currentActorProvider.requireCurrentActor();
+        ArtifactService.Download artifact = artifactService.download(actor.ownerId(), artifactId);
+        if (!"audio/mpeg".equals(artifact.contentType())) {
+            return ResponseEntity.notFound().build();
+        }
+        long size = artifact.sizeBytes();
+        var response = ResponseEntity.status(range == null ? HttpStatus.OK : HttpStatus.PARTIAL_CONTENT)
+                .contentType(MediaType.parseMediaType("audio/mpeg"))
+                .header(HttpHeaders.ACCEPT_RANGES, "bytes").header(HttpHeaders.CACHE_CONTROL, "no-store");
+        if (range == null) return response.contentLength(size).body(stream(artifact, 0, size));
+        try {
+            var ranges = HttpRange.parseRanges(range);
+            if (ranges.size() != 1) throw new IllegalArgumentException();
+            long start = ranges.getFirst().getRangeStart(size);
+            long end = ranges.getFirst().getRangeEnd(size);
+            if (start >= size || start > end) throw new IllegalArgumentException();
+            return response.header(HttpHeaders.CONTENT_RANGE, "bytes " + start + "-" + end + "/" + size)
+                    .contentLength(end - start + 1).body(stream(artifact, start, end - start + 1));
+        } catch (IllegalArgumentException invalid) {
+            return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                    .header(HttpHeaders.CONTENT_RANGE, "bytes */" + size).build();
+        }
+    }
+
+    private StreamingResponseBody stream(ArtifactService.Download artifact, long offset, long length) {
+        return output -> {
+            try (InputStream input = fileStore.openRange(artifact.objectKey(), offset, length)) {
                 input.transferTo(output);
-            } catch (IOException exception) {
-                throw exception;
             }
         };
-        return ResponseEntity.status(HttpStatus.OK).headers(headers).body(body);
     }
 
     @DeleteMapping("/{artifactId}")

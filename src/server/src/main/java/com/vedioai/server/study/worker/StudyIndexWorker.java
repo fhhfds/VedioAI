@@ -40,6 +40,8 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Component
 public class StudyIndexWorker {
@@ -56,6 +58,7 @@ public class StudyIndexWorker {
     private final WorkerRunner workerRunner;
     private final JobLeaseRenewer leaseRenewer;
     private final Executor aiIoExecutor;
+    private final TransactionTemplate transactions;
 
     @Value("${vedioai.mq.enabled:false}")
     private boolean mqEnabled;
@@ -70,6 +73,7 @@ public class StudyIndexWorker {
             StudyProperties properties,
             WorkerRunner workerRunner,
             JobLeaseRenewer leaseRenewer,
+            PlatformTransactionManager transactionManager,
             @Qualifier(ExecutorConfig.AI_IO_EXECUTOR) Executor aiIoExecutor) {
 
         this.indexRepository = indexRepository;
@@ -82,6 +86,7 @@ public class StudyIndexWorker {
         this.workerRunner = workerRunner;
         this.leaseRenewer = leaseRenewer;
         this.aiIoExecutor = aiIoExecutor;
+        this.transactions = new TransactionTemplate(transactionManager);
     }
 
     @Scheduled(
@@ -175,7 +180,7 @@ public class StudyIndexWorker {
                         .currentTranscriptVersion(job.ownerId(), job.mediaId())
                         .orElse("tv_0");
 
-                // 2. Chunk transcript deterministically and store authoritative chunks in MySQL.
+                // 2. Chunk transcript deterministically.
                 indexRepository.updateStage(job, "CHUNKING");
                 ChunkingResult chunking = TranscriptChunker.chunk(
                         job.mediaId(),
@@ -190,12 +195,20 @@ public class StudyIndexWorker {
                     indexRepository.fail(job, "TRANSCRIPT_EMPTY", "字幕内容为空，无法建立索引");
                     return true;
                 }
-                indexRepository.replaceChunks(job, chunks);
-
-                // 3. Embed in bounded batches under ModelGovernanceService and upsert to Redis Stack.
+                // 3. Embed outside the transaction. Fence both stores for the short staging write.
                 indexRepository.updateStage(job, "EMBEDDING");
                 List<VectorDocument> documents = embedAllChunks(job, mediaVer, chunks);
-                vectorStore.upsertChunks(documents);
+                boolean staged = Boolean.TRUE.equals(transactions.execute(status -> {
+                    if (!indexRepository.replaceChunks(job, chunks)) {
+                        return false;
+                    }
+                    vectorStore.upsertChunks(documents);
+                    return true;
+                }));
+                if (!staged) {
+                    indexRepository.fail(job, "PUBLISH_REJECTED", "素材已不可用");
+                    return true;
+                }
 
                 // 4. Verify all expected chunks are searchable in Redis Stack before atomic cutover.
                 indexRepository.updateStage(job, "VERIFYING");
@@ -207,12 +220,13 @@ public class StudyIndexWorker {
                 CutoverResult cutover = indexRepository.activateVersion(
                         job, transcriptVersion, chunking.granularity(), chunks.size());
                 if (!cutover.activated()) {
-                    List<String> newChunkUids = chunks.stream().map(TranscriptChunk::chunkUid).toList();
-                    vectorStore.deleteByMediaVer(job.ownerId(), mediaVer, newChunkUids);
-                    indexRepository.fail(
-                            job,
-                            cutover.rejectReason() == null ? "PUBLISH_REJECTED" : cutover.rejectReason(),
-                            "素材或字幕状态在索引发布前发生变化");
+                    String reason = cutover.rejectReason();
+                    String message = "INDEX_SUPERSEDED".equals(reason)
+                            ? "索引已被更新版本替代" : "素材或字幕状态在索引发布前发生变化";
+                    if (indexRepository.fail(job, reason, message)) {
+                        List<String> newChunkUids = chunks.stream().map(TranscriptChunk::chunkUid).toList();
+                        vectorStore.deleteByMediaVer(job.ownerId(), mediaVer, newChunkUids);
+                    }
                     log.warn("study_index_cutover_rejected jobId={} reason={}",
                             job.indexJobUid(), cutover.rejectReason());
                     return true;
@@ -234,6 +248,9 @@ public class StudyIndexWorker {
                 indexRepository.fail(job, "MEDIA_NOT_READY", "素材尚未就绪");
                 return true;
             } catch (StudyApiException apiException) {
+                if ("CONCURRENCY_LIMIT_EXCEEDED".equals(apiException.getCode())) {
+                    return handleRetryable(job, mqMode, apiException.getMessage(), apiException);
+                }
                 indexRepository.fail(job, apiException.getCode(), apiException.getMessage());
                 return true;
             } catch (AnalysisProviderException | ModelRateLimitException providerEx) {

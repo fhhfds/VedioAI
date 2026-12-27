@@ -147,7 +147,7 @@ public final class TranscriptChunker {
             if (only.startMs() == 0 && only.endMs() > maxMs) {
                 return true;
             }
-            if (only.startMs() == 0 && durationMs > maxMs && only.endMs() >= durationMs - 1000L) {
+            if (only.startMs() == 0 && durationMs > 0 && only.endMs() >= durationMs - 1000L) {
                 return true;
             }
             return only.text().length() > MAX_CHUNK_CHARS;

@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 
 import { deleteArtifact, downloadArtifact, fetchArtifacts, type Artifact, type ArtifactKind } from '@/api/artifacts'
 import { AuthApiError } from '@/api/auth'
+import { audioPlayback } from '@/api/wiki'
 import {
   createPublishBatch,
   createPublishTarget,
@@ -22,8 +24,11 @@ const filters: { value: Filter; label: string }[] = [
   { value: 'HIGHLIGHT_ZIP', label: '历史高光' },
   { value: 'NARRATION_MP4', label: 'AI 解说' },
   { value: 'SUBTITLE', label: '字幕包' },
+  { value: 'AUDIO_MP3', label: '通勤听背' },
 ]
 
+const route = useRoute()
+const workspaceFilter = computed(() => typeof route.query.workspaceId === 'string' ? route.query.workspaceId : undefined)
 const filter = ref<Filter>('ALL')
 const items = ref<Artifact[]>([])
 const loading = ref(false)
@@ -66,12 +71,15 @@ watch(page, () => {
   void loadArtifacts()
 })
 
+watch(workspaceFilter, () => { if (page.value === 1) void loadArtifacts(); else page.value = 1 })
+
 async function loadArtifacts() {
   loading.value = true
   loadError.value = ''
   try {
     const result = await fetchArtifacts({
       kind: filter.value === 'ALL' ? undefined : filter.value,
+      workspaceId: workspaceFilter.value,
       page: page.value,
       pageSize,
     })
@@ -271,6 +279,7 @@ function kindLabel(kind: ArtifactKind) {
 function sourceLabel(item: Artifact) {
   if (item.sourceType === 'HIGHLIGHT_EXPORT') return '高光导出'
   if (item.sourceType === 'NARRATION_RENDER') return '解说合成'
+  if (item.sourceType === 'STUDY_AUDIO') return '课程听背'
   return item.sourceType
 }
 
@@ -414,7 +423,7 @@ function formatTime(value: string) {
     <section v-else class="artifact-card">
       <div class="artifact-head">
         <span>文件</span>
-        <span>来源素材</span>
+        <span>素材或课程</span>
         <span>来源</span>
         <span>大小</span>
         <span>生成时间</span>
@@ -433,9 +442,10 @@ function formatTime(value: string) {
           <div class="artifact-file-text">
             <strong :title="item.fileName">{{ item.fileName }}</strong>
             <span>{{ kindLabel(item.kind) }}</span>
+            <audio v-if="item.kind === 'AUDIO_MP3'" controls preload="none" style="max-width: 100%" :src="audioPlayback(item.artifactId)"></audio>
           </div>
         </div>
-        <span class="artifact-media" :title="item.mediaName">{{ item.mediaName }}</span>
+        <span class="artifact-media" :title="item.workspaceName || item.mediaName || undefined">{{ item.workspaceName || item.mediaName }}</span>
         <span class="artifact-source" :title="item.sourceUid">
           {{ sourceLabel(item) }} · {{ item.sourceUid.slice(-8) }}
         </span>

@@ -15,11 +15,9 @@ const navGroups = [
     ],
   },
   {
-    label: 'AI 创作台',
+    label: '课程学习',
     items: [
       { to: 'study', label: '学习工作台', icon: 'study', featured: true },
-      { to: 'narration', label: 'AI 解说', icon: 'narration', featured: false },
-      { to: 'analysis', label: '视频分析', icon: 'analysis', featured: false },
     ],
   },
   {
@@ -30,13 +28,7 @@ const navGroups = [
   },
 ] as const
 
-const mobileLinks = [
-  { to: 'media', label: '素材库' },
-  { to: 'study', label: '学习台' },
-  { to: 'narration', label: 'AI 解说' },
-  { to: 'analysis', label: '分析' },
-  { to: 'artifacts', label: '成果库' },
-] as const
+const mobileLinks = navGroups.flatMap(group => [...group.items])
 
 type Panel = 'tasks' | 'account'
 const route = useRoute()
@@ -210,35 +202,6 @@ onUnmounted(() => {
                   >
                     <path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H9a3 3 0 0 1 3 3v14a2 2 0 0 0-2-2H4.5A2.5 2.5 0 0 1 2 15.5Z" />
                     <path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H15a3 3 0 0 0-3 3v14a2 2 0 0 1 2-2h5.5a2.5 2.5 0 0 0 2.5-2.5Z" />
-                  </svg>
-                  <svg
-                    v-else-if="link.icon === 'analysis'"
-                    class="nav-icon"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.8"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <circle cx="11" cy="11" r="6" />
-                    <path d="M15.5 15.5 21 21" />
-                  </svg>
-                  <svg
-                    v-else-if="link.icon === 'narration'"
-                    class="nav-icon"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.8"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-                    <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-                    <line x1="12" y1="19" x2="12" y2="22" />
                   </svg>
                   <svg
                     v-else
@@ -945,7 +908,8 @@ onUnmounted(() => {
     inset: auto 0 0;
     z-index: 30;
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     gap: 4px;
     padding: 8px 8px calc(8px + env(safe-area-inset-bottom));
     border-top: 1px solid var(--line);

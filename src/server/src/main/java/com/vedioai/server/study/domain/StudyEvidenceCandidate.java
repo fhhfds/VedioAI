@@ -9,8 +9,9 @@ public record StudyEvidenceCandidate(
         int indexVersion,
         String transcriptVersion,
         int chunkNo,
+        Integer segmentSeq,
         long startMs,
         long endMs,
         String granularity,
-        String chunkText) {
+        String text) {
 }

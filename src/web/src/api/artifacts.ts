@@ -1,11 +1,13 @@
 import { AuthApiError, apiRequest, fetchCsrf } from './auth'
 
-export type ArtifactKind = 'HIGHLIGHT_ZIP' | 'NARRATION_MP4' | 'SUBTITLE' | 'EDL'
+export type ArtifactKind = 'HIGHLIGHT_ZIP' | 'NARRATION_MP4' | 'SUBTITLE' | 'EDL' | 'AUDIO_MP3'
 
 export interface Artifact {
   artifactId: string
-  mediaId: string
-  mediaName: string
+  mediaId: string | null
+  mediaName: string | null
+  workspaceId: string | null
+  workspaceName: string | null
   kind: ArtifactKind
   sourceType: string
   sourceUid: string
@@ -28,6 +30,7 @@ export interface ArtifactPage {
 export function fetchArtifacts(input: {
   kind?: ArtifactKind
   mediaId?: string
+  workspaceId?: string
   page: number
   pageSize: number
 }): Promise<ArtifactPage> {
@@ -37,6 +40,7 @@ export function fetchArtifacts(input: {
   })
   if (input.kind) query.set('kind', input.kind)
   if (input.mediaId) query.set('mediaId', input.mediaId)
+  if (input.workspaceId) query.set('workspaceId', input.workspaceId)
   return apiRequest<ArtifactPage>(`/api/artifacts?${query.toString()}`)
 }
 
