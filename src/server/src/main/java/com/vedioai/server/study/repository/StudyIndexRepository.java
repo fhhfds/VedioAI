@@ -180,6 +180,7 @@ public class StudyIndexRepository {
                        AND (smi.lease_until IS NULL OR smi.lease_until < UTC_TIMESTAMP(3))
                        AND COALESCE(smi.next_attempt_at <= UTC_TIMESTAMP(3), TRUE))
                    OR (smi.status = 'RUNNING' AND smi.mq_event_uid IS NULL AND smi.lease_until < UTC_TIMESTAMP(3)))
+                  AND smi.stage <> 'WAITING_TRANSCRIPT'
                 """ + uidCondition + """
                 ORDER BY smi.id
                 LIMIT 1

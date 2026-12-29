@@ -19,6 +19,9 @@ import com.vedioai.server.common.cache.CacheKeys;
 import com.vedioai.server.common.cache.LogicalCache;
 import com.vedioai.server.common.mq.RetryableJobException;
 import com.vedioai.server.media.domain.MediaTranscript;
+import com.vedioai.server.media.service.AsrTranscriptionPort;
+import com.vedioai.server.media.service.LongTranscriptService;
+import com.vedioai.server.media.service.LongTranscriptService.Dependent;
 import com.vedioai.server.media.service.MediaTranscriptService;
 
 import org.slf4j.Logger;
@@ -38,6 +41,8 @@ public class AnalysisWorker {
     private final AnalysisProperties properties;
     private final ObjectMapper objectMapper;
     private final MediaTranscriptService transcriptService;
+    private final LongTranscriptService longTranscripts;
+    private final AsrTranscriptionPort asrPort;
     private final WorkerRunner workerRunner;
     private final JobLeaseRenewer leaseRenewer;
     private final Executor aiIoExecutor;
@@ -52,6 +57,8 @@ public class AnalysisWorker {
             AnalysisProperties properties,
             ObjectMapper objectMapper,
             MediaTranscriptService transcriptService,
+            LongTranscriptService longTranscripts,
+            AsrTranscriptionPort asrPort,
             WorkerRunner workerRunner,
             JobLeaseRenewer leaseRenewer,
             @Qualifier(ExecutorConfig.AI_IO_EXECUTOR) Executor aiIoExecutor,
@@ -62,6 +69,8 @@ public class AnalysisWorker {
         this.properties = properties;
         this.objectMapper = objectMapper;
         this.transcriptService = transcriptService;
+        this.longTranscripts = longTranscripts;
+        this.asrPort = asrPort;
         this.workerRunner = workerRunner;
         this.leaseRenewer = leaseRenewer;
         this.aiIoExecutor = aiIoExecutor;
@@ -109,13 +118,25 @@ public class AnalysisWorker {
             }
 
             try {
-                String transcript = transcriptService.getOrTranscribe(
+                String transcript;
+                if (asrPort.isEnabled() && LongTranscriptService.requiresSegments(job.durationMs())) {
+                    var ready = transcriptService.findReady(job.ownerId(), job.mediaId());
+                    if (ready.isEmpty()) {
+                        longTranscripts.await(job.ownerId(), job.mediaId(), job.durationMs(), asrPort.modelName(),
+                                Dependent.ANALYSIS, job.id(), job.fenceToken());
+                        evictAnalysis(job);
+                        return true;
+                    }
+                    transcript = ready.get().fullText();
+                } else {
+                    transcript = transcriptService.getOrTranscribe(
                                 job.ownerId(),
                                 job.mediaId(),
                                 job.objectKey(),
                                 job.durationMs())
                         .map(MediaTranscript::fullText)
                         .orElse(null);
+                }
                 log.info("analysis_transcript runId={} chars={}",
                         job.runUid(), transcript == null ? 0 : transcript.length());
                 if (!repository.isMediaReady(job.ownerId(), job.mediaId())) {

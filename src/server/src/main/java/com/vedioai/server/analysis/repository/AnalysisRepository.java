@@ -142,6 +142,7 @@ public class AnalysisRepository {
                 WHERE ((r.status = 'QUEUED'
                        AND ((r.lease_until IS NULL OR r.lease_until < UTC_TIMESTAMP(3)) AND COALESCE(r.next_attempt_at <= UTC_TIMESTAMP(3), TRUE)))
                    OR (r.status = 'RUNNING' AND r.mq_event_uid IS NULL AND r.lease_until < UTC_TIMESTAMP(3)))
+                  AND r.stage <> 'WAITING_TRANSCRIPT'
                 """ + uidCondition + """
                 ORDER BY r.id
                 LIMIT 1

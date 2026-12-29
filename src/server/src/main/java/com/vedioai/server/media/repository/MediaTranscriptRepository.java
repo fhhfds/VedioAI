@@ -292,6 +292,12 @@ public class MediaTranscriptRepository {
 
     @Transactional
     public void deleteForMedia(long mediaId) {
+        jdbcTemplate.update("DELETE FROM media_transcription_job WHERE media_id = ?", mediaId);
+        jdbcTemplate.update("""
+                UPDATE analysis_run SET status = 'FAILED', stage = 'FAILED', failure_code = 'MEDIA_NOT_READY',
+                  failure_message = '素材尚未就绪', finished_at = UTC_TIMESTAMP(3)
+                WHERE media_id = ? AND status = 'QUEUED' AND stage = 'WAITING_TRANSCRIPT'
+                """, mediaId);
         jdbcTemplate.update("DELETE FROM media_transcript_segment WHERE media_id = ?", mediaId);
         jdbcTemplate.update("DELETE FROM media_transcript WHERE media_id = ?", mediaId);
     }

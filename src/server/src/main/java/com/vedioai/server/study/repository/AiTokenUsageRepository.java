@@ -45,6 +45,14 @@ public class AiTokenUsageRepository {
                 quotaGroup);
     }
 
+    public int countProviderScenarioInFlight(String provider, String quotaGroup, String scenario) {
+        return jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM ai_token_usage
+                WHERE provider = ? AND quota_group = ? AND scenario = ? AND status = 'RESERVED'
+                  AND created_at >= DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 15 MINUTE)
+                """, Integer.class, provider, quotaGroup, scenario);
+    }
+
     public int countInFlight(String ownerId) {
         Integer count = jdbcTemplate.queryForObject(
                 """

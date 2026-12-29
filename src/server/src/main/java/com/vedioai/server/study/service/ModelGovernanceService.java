@@ -53,7 +53,8 @@ public class ModelGovernanceService {
         usageRepository.lockProviderQuotaGuard(provider, quotaGroup);
         int limit = properties.getMaxConcurrentCalls();
         if (usageRepository.countInFlight(ownerId) >= limit
-                || usageRepository.countProviderInFlight(provider, quotaGroup) >= limit) {
+                || usageRepository.countProviderInFlight(provider, quotaGroup) >= limit
+                || ("STUDY_ASR".equals(scenario) && usageRepository.countProviderScenarioInFlight(provider, quotaGroup, scenario) >= 2)) {
             throw new StudyApiException(
                     HttpStatus.TOO_MANY_REQUESTS,
                     "CONCURRENCY_LIMIT_EXCEEDED",

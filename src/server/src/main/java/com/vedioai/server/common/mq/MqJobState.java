@@ -48,6 +48,10 @@ public class MqJobState {
             return this == ANALYSIS || this == SCRIPT || this == RENDER;
         }
 
+        String availableStage() {
+            return this == ANALYSIS || this == STUDY_INDEX ? " AND stage <> 'WAITING_TRANSCRIPT'" : "";
+        }
+
         static Type find(String name) {
             for (Type type : values()) {
                 if (type.jobType.equals(name)) {
@@ -71,10 +75,10 @@ public class MqJobState {
     Job lock(Type type, String uid) {
         return jdbc.query("""
                 SELECT status, mq_event_uid, fence_token, attempt_no, max_attempts,
-                       COALESCE(%s <= UTC_TIMESTAMP(3), TRUE) AS due,
+                       (COALESCE(%s <= UTC_TIMESTAMP(3), TRUE)%s) AS due,
                        COALESCE(lease_until <= UTC_TIMESTAMP(3), FALSE) AS expired
                 FROM %s WHERE %s = ?%s FOR UPDATE
-                """.formatted(type.due, type.table, type.uid, type.scope), (rs, row) ->
+                """.formatted(type.due, type.availableStage(), type.table, type.uid, type.scope), (rs, row) ->
                 new Job(rs.getString("status"), rs.getString("mq_event_uid"),
                         rs.getLong("fence_token"), rs.getBoolean("due"), rs.getBoolean("expired"),
                         rs.getInt("attempt_no"), rs.getInt("max_attempts")),
@@ -109,8 +113,8 @@ public class MqJobState {
                             SELECT 1 FROM mq_outbox WHERE event_uid = %s.mq_event_uid AND (
                                 status = 'DEAD' OR (status = 'SENT'
                                   AND sent_at <= DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 5 MINUTE)))))))
-                    %s ORDER BY id LIMIT ?
-                """.formatted(type.uid, type.table, type.due, type.table, type.scope),
+                    %s%s ORDER BY id LIMIT ?
+                """.formatted(type.uid, type.table, type.due, type.table, type.scope, type.availableStage()),
                 String.class, type.running, limit);
     }
 

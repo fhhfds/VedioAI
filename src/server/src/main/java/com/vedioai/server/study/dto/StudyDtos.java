@@ -46,6 +46,8 @@ public final class StudyDtos {
             String indexJobId,
             String indexStatus,
             String indexStage,
+            Integer transcriptPartsDone,
+            Integer transcriptPartsTotal,
             Integer indexVersion,
             int chunkCount,
             String transcriptGranularity,

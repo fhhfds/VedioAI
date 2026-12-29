@@ -1292,6 +1292,18 @@ function indexStatusLabel(status: StudyIndexStatus): string {
   return '待索引'
 }
 
+function memberIndexLabel(member: StudyWorkspaceMember): string {
+  if (member.indexStage === 'WAITING_TRANSCRIPT') {
+    return member.transcriptPartsTotal
+      ? `字幕转写 ${member.transcriptPartsDone ?? 0}/${member.transcriptPartsTotal}`
+      : '等待字幕'
+  }
+  if (member.indexStage === 'TRANSCRIBING') return '正在转写字幕'
+  if (member.indexStage === 'CHUNKING') return '正在整理字幕'
+  if (member.indexStage === 'EMBEDDING' || member.indexStage === 'VERIFYING') return '正在建立索引'
+  return indexStatusLabel(member.indexStatus)
+}
+
 function turnStatusLabel(turn: StudyTurn): string {
   if (turn.status === 'RUNNING') return turn.cancelRequested ? '取消中…' : '回答中'
   if (turn.status === 'COMPLETED') return '已完成'
@@ -1566,7 +1578,7 @@ function formatBytes(value: number): string {
                     {{ mediaStatusLabel(m.mediaStatus) }}
                   </span>
                   <span :class="['mini-tag', 'idx', m.indexStatus.toLowerCase()]">
-                    {{ indexStatusLabel(m.indexStatus) }}
+                    {{ memberIndexLabel(m) }}
                   </span>
                   <span
                     v-if="m.indexStatus === 'READY' && m.transcriptGranularity === 'COARSE'"
@@ -1984,7 +1996,7 @@ function formatBytes(value: number): string {
                       {{ mediaStatusLabel(m.mediaStatus) }}
                     </span>
                     <span :class="['mini-tag', 'idx', m.indexStatus.toLowerCase()]">
-                      {{ indexStatusLabel(m.indexStatus) }}
+                      {{ memberIndexLabel(m) }}
                     </span>
                     <span
                       v-if="m.indexStatus === 'READY' && m.chunkCount > 0"
@@ -2016,7 +2028,6 @@ function formatBytes(value: number): string {
                     :disabled="indexingMediaIds.includes(m.mediaId)"
                     @click="handleIndexAction(m, true)"
                   >{{ indexingMediaIds.includes(m.mediaId) ? '提交中…' : '重建索引' }}</button>
-                  <span v-else class="right-op-status">{{ m.indexStage || '索引中…' }}</span>
                 </div>
               </li>
             </ul>

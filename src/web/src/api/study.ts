@@ -35,6 +35,8 @@ export interface StudyWorkspaceMember {
   indexJobId: string | null
   indexStatus: StudyIndexStatus
   indexStage: string | null
+  transcriptPartsDone?: number | null
+  transcriptPartsTotal?: number | null
   indexVersion: number | null
   chunkCount: number
   transcriptGranularity: StudyTranscriptGranularity

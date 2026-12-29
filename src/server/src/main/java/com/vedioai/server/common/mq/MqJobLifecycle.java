@@ -69,7 +69,7 @@ public class MqJobLifecycle {
         Type type = Type.find(message.jobType());
         Job job = type == null ? null : jobs.lock(type, message.jobId());
         if (repository.markFailed(event, reason, delay, true)
-                && current(job, event.eventUid()) && job.queued()) {
+                && current(job, event.eventUid()) && job.queued() && job.due()) {
             deadLetters.markPublishFailed(message);
         }
     }

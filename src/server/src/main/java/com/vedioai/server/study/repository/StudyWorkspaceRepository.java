@@ -307,13 +307,15 @@ public class StudyWorkspaceRepository {
                        m.status AS media_status, wm.sort_order,
                        smi.index_job_uid, smi.status AS index_status, smi.stage AS index_stage,
                        smi.index_version, smi.chunk_count, smi.transcript_granularity,
-                       smi.failure_code, smi.failure_message, smi.indexed_at
+                       smi.failure_code, smi.failure_message, smi.indexed_at,
+                       tj.done_parts, tj.total_parts
                 FROM study_workspace_media wm
                 JOIN media m ON m.id = wm.media_id
                 LEFT JOIN study_media_index smi ON smi.id = (
                     SELECT MAX(i.id) FROM study_media_index i
                     WHERE i.media_id = m.id AND i.status <> 'DELETED'
                 )
+                LEFT JOIN media_transcription_job tj ON tj.media_id = m.id
                 WHERE wm.workspace_id = ? AND m.deleted_at IS NULL
                 ORDER BY wm.sort_order ASC, wm.id ASC
                 """,
@@ -327,6 +329,8 @@ public class StudyWorkspaceRepository {
                         rs.getString("index_job_uid"),
                         rs.getString("index_status") == null ? "NONE" : rs.getString("index_status"),
                         rs.getString("index_stage"),
+                        nullableInt(rs, "done_parts"),
+                        nullableInt(rs, "total_parts"),
                         nullableInt(rs, "index_version"),
                         rs.getObject("chunk_count") == null ? 0 : rs.getInt("chunk_count"),
                         rs.getString("transcript_granularity") == null

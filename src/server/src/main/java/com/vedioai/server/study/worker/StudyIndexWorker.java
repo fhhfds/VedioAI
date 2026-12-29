@@ -13,6 +13,8 @@ import com.vedioai.server.common.http.ModelRateLimitException;
 import com.vedioai.server.common.mq.RetryableJobException;
 import com.vedioai.server.media.domain.MediaTranscript;
 import com.vedioai.server.media.service.AsrTranscriptionPort;
+import com.vedioai.server.media.service.LongTranscriptService;
+import com.vedioai.server.media.service.LongTranscriptService.Dependent;
 import com.vedioai.server.media.service.MediaTranscriptService;
 import com.vedioai.server.study.config.StudyProperties;
 import com.vedioai.server.study.domain.TranscriptChunker;
@@ -50,6 +52,7 @@ public class StudyIndexWorker {
 
     private final StudyIndexRepository indexRepository;
     private final MediaTranscriptService transcriptService;
+    private final LongTranscriptService longTranscripts;
     private final AsrTranscriptionPort asrPort;
     private final EmbeddingModel embeddingModel;
     private final StudyVectorStore vectorStore;
@@ -66,6 +69,7 @@ public class StudyIndexWorker {
     public StudyIndexWorker(
             StudyIndexRepository indexRepository,
             MediaTranscriptService transcriptService,
+            LongTranscriptService longTranscripts,
             AsrTranscriptionPort asrPort,
             EmbeddingModel embeddingModel,
             StudyVectorStore vectorStore,
@@ -78,6 +82,7 @@ public class StudyIndexWorker {
 
         this.indexRepository = indexRepository;
         this.transcriptService = transcriptService;
+        this.longTranscripts = longTranscripts;
         this.asrPort = asrPort;
         this.embeddingModel = embeddingModel;
         this.vectorStore = vectorStore;
@@ -145,6 +150,11 @@ public class StudyIndexWorker {
                     }
                     if (job.objectKey() == null || job.objectKey().isBlank()) {
                         indexRepository.fail(job, "MEDIA_NOT_READY", "素材原始文件不可用");
+                        return true;
+                    }
+                    if (LongTranscriptService.requiresSegments(job.durationMs())) {
+                        longTranscripts.await(job.ownerId(), job.mediaId(), job.durationMs(), asrPort.modelName(),
+                                Dependent.STUDY, job.id(), job.fenceToken());
                         return true;
                     }
                     UsageReservation asrReservation = governanceService.reserve(
