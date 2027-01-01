@@ -550,6 +550,18 @@ public class StudyIndexRepository {
         return subtitles;
     }
 
+    public Optional<String> findCitationAudioKey(String ownerId, long workspaceId, String chunkUid, int indexVersion,
+            String transcriptVersion) {
+        return jdbcTemplate.queryForList("SELECT a.object_key\n" + AUTHORIZED_CHUNKS + """
+                        JOIN file_asset a ON a.id = m.file_asset_id AND a.owner_id = m.owner_id
+                        JOIN media_transcript t ON t.media_id = c.media_id AND t.owner_id = c.owner_id AND t.status = 'READY'
+                        """ + AUTHORIZED_CHUNK_FILTER + """
+                        AND c.chunk_uid = ? AND smi.index_version = ? AND smi.transcript_version = ?
+                        AND a.status IN ('STORED','REFERENCED') AND smi.transcript_version =
+                        """ + TRANSCRIPT_VERSION, String.class, workspaceId, ownerId, ownerId, chunkUid, indexVersion,
+                transcriptVersion).stream().findFirst();
+    }
+
     public List<VerifiedChunkRow> findNeighborChunks(
             String ownerId,
             long workspaceId,

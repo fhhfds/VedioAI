@@ -122,7 +122,7 @@ public class AnalysisWorker {
                 if (asrPort.isEnabled() && LongTranscriptService.requiresSegments(job.durationMs())) {
                     var ready = transcriptService.findReady(job.ownerId(), job.mediaId());
                     if (ready.isEmpty()) {
-                        longTranscripts.await(job.ownerId(), job.mediaId(), job.durationMs(), asrPort.modelName(),
+                        longTranscripts.await(job.ownerId(), job.mediaId(), job.durationMs(), asrPort.providerName(), asrPort.modelName(),
                                 Dependent.ANALYSIS, job.id(), job.fenceToken());
                         evictAnalysis(job);
                         return true;

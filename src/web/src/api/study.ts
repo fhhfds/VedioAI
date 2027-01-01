@@ -103,6 +103,7 @@ export interface StudyCitation {
   sourceType: 'TRANSCRIPT'
   granularity: 'SEGMENT' | 'COARSE' | 'CHUNK'
   segmentSeq?: number | null
+  focus?: { startMs: number; quote: string } | null
   clickable: boolean
   unavailableReason: StudyCitationUnavailableReason | null
 }

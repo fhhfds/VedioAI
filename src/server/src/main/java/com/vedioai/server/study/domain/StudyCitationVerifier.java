@@ -200,7 +200,8 @@ public class StudyCitationVerifier {
                             ? "CHUNK" : c.granularity(),
                     c.segmentSeq(),
                     clickable,
-                    reason));
+                    reason,
+                    c.focus()));
         }
         return List.copyOf(refreshed);
     }

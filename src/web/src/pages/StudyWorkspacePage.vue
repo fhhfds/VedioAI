@@ -1247,7 +1247,7 @@ function selectPreviewMedia(mediaId: string) {
 
 function seekCitation(citation: StudyCitation) {
   if (!citation.clickable) return
-  const seconds = Math.max(0, citation.startMs / 1000)
+  const seconds = Math.max(0, (citation.focus?.startMs ?? citation.startMs) / 1000)
   rightOpen.value = true
   if (activePreviewMediaId.value === citation.mediaId && videoRef.value && playbackUrl.value) {
     videoRef.value.currentTime = seconds
@@ -1838,16 +1838,17 @@ function formatBytes(value: number): string {
                         >
                           <div class="citation-top">
                             <span class="evidence-time mono">
-                              {{ formatClock(cit.startMs) }}<template v-if="cit.endMs > cit.startMs">–{{ formatClock(cit.endMs) }}</template>
+                              {{ formatClock(cit.focus?.startMs ?? cit.startMs) }}<template v-if="!cit.focus && cit.endMs > cit.startMs">–{{ formatClock(cit.endMs) }}</template>
                             </span>
                             <span class="citation-media" :title="cit.mediaTitle">{{ cit.mediaTitle }}</span>
                             <span v-if="cit.granularity === 'COARSE'" class="citation-tag coarse">粗粒度</span>
                             <span v-else-if="cit.granularity === 'CHUNK'" class="citation-tag coarse">原分块</span>
+                            <span v-else-if="!cit.focus && cit.endMs - cit.startMs >= 6000" class="citation-tag coarse" title="播放字幕段开头">字幕段</span>
                             <span v-if="!cit.clickable" class="citation-tag unavailable">
                               {{ unavailableReasonLabel(cit.unavailableReason) }}
                             </span>
                           </div>
-                          <span class="evidence-quote">{{ cit.quote }}</span>
+                          <span class="evidence-quote">{{ cit.focus?.quote ?? cit.quote }}</span>
                         </button>
                       </div>
                     </section>

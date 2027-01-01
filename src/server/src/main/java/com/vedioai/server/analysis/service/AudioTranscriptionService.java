@@ -39,31 +39,42 @@ public class AudioTranscriptionService implements AsrTranscriptionPort {
     private final ObjectMapper objectMapper;
     private final ExternalHttpClient httpClient;
     private final ProcessRunner processRunner;
+    private final TencentFlashAsr tencent;
 
     public AudioTranscriptionService(
             AnalysisProperties properties,
             FileStore fileStore,
             ObjectMapper objectMapper,
             ExternalHttpClient httpClient,
-            ProcessRunner processRunner) {
+            ProcessRunner processRunner,
+            TencentFlashAsr tencent) {
 
         this.properties = properties;
         this.fileStore = fileStore;
         this.objectMapper = objectMapper;
         this.httpClient = httpClient;
         this.processRunner = processRunner;
+        this.tencent = tencent;
     }
 
     @Override
     public boolean isEnabled() {
-        return properties.isAsrEnabled()
-                && properties.getApiKey() != null
-                && !properties.getApiKey().isBlank();
+        return properties.isAsrEnabled() && (usesTencent() ? tencent.isConfigured()
+                : properties.getApiKey() != null && !properties.getApiKey().isBlank());
+    }
+
+    @Override
+    public String providerName() {
+        return properties.getAsrProvider();
     }
 
     @Override
     public String modelName() {
-        return properties.getAsrModel();
+        return usesTencent() ? TencentFlashAsr.MODEL : properties.getAsrModel();
+    }
+
+    private boolean usesTencent() {
+        return TencentFlashAsr.PROVIDER.equals(providerName());
     }
 
     public String transcribe(String objectKey) {
@@ -75,6 +86,16 @@ public class AudioTranscriptionService implements AsrTranscriptionPort {
     public TranscriptPayload transcribeDetailed(String objectKey, Long durationMs) {
         if (!isEnabled()) {
             return null;
+        }
+
+        if (usesTencent()) {
+            try {
+                long length = durationMs == null ? 600_000L : durationMs;
+                return transcribeWindow(objectKey, 0, length, UUID.randomUUID().toString(), () -> { }).payload();
+            } catch (WindowFailure failure) {
+                if (failure.retryAfterSeconds() != null) ModelRateLimitException.check(429);
+                throw new AnalysisProviderException("语音转写失败 (" + failure.code() + ")", failure);
+            }
         }
 
         Path audio = null;
@@ -117,6 +138,7 @@ public class AudioTranscriptionService implements AsrTranscriptionPort {
             if (Files.size(audio) > 50_000_000L) throw new WindowFailure("ASR_INPUT_LIMIT", null, null);
             beforeSend.run();
             sending = true;
+            if (usesTencent()) return tencent.transcribe(audio);
             var response = sendAsrRequest(audio, true, requestId);
             String trace = response.headers().firstValue("x-siliconcloud-trace-id").orElse(null);
             int status = response.statusCode();

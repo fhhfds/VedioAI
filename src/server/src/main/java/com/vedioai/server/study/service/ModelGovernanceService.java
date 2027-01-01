@@ -47,8 +47,19 @@ public class ModelGovernanceService {
             int reserveTokens,
             String traceId) {
 
-        String provider = properties.getProvider();
-        String quotaGroup = properties.getQuotaGroup();
+        return reserveForProvider(ownerId, refType, refUid, scenario, model, reserveTokens, traceId,
+                properties.getProvider(), properties.getQuotaGroup());
+    }
+
+    @Transactional
+    public UsageReservation reserveAsr(String ownerId, String refType, String refUid, String provider,
+            String model, int reserveTokens, String traceId) {
+        String quotaGroup = properties.getProvider().equals(provider) ? properties.getQuotaGroup() : "asr-default";
+        return reserveForProvider(ownerId, refType, refUid, "STUDY_ASR", model, reserveTokens, traceId, provider, quotaGroup);
+    }
+
+    private UsageReservation reserveForProvider(String ownerId, String refType, String refUid, String scenario,
+            String model, int reserveTokens, String traceId, String provider, String quotaGroup) {
         usageRepository.lockOwnerGuard(ownerId);
         usageRepository.lockProviderQuotaGuard(provider, quotaGroup);
         int limit = properties.getMaxConcurrentCalls();

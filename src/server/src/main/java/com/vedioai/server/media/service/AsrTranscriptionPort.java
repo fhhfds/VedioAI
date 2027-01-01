@@ -11,6 +11,8 @@ public interface AsrTranscriptionPort {
 
     boolean isEnabled();
 
+    default String providerName() { return "siliconflow"; }
+
     String modelName();
 
     TranscriptPayload transcribeDetailed(String objectKey, Long durationMs);

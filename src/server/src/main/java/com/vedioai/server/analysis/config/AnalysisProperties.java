@@ -6,6 +6,7 @@ import java.util.List;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.Pattern;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
@@ -72,6 +73,11 @@ public class AnalysisProperties {
     private int maxTranscriptChars = 60000;
 
     private boolean asrEnabled = false;
+
+    @Pattern(regexp = "siliconflow|tencent")
+    private String asrProvider = "siliconflow";
+
+    private String tencentAsrCredentialsFile = "config/secrets/tencent-asr.properties";
 
     @NotBlank
     private String asrUrl = "https://api.siliconflow.cn/v1/audio/transcriptions";
@@ -149,6 +155,22 @@ public class AnalysisProperties {
 
     public void setAsrEnabled(boolean asrEnabled) {
         this.asrEnabled = asrEnabled;
+    }
+
+    public String getAsrProvider() {
+        return asrProvider;
+    }
+
+    public void setAsrProvider(String asrProvider) {
+        this.asrProvider = asrProvider;
+    }
+
+    public String getTencentAsrCredentialsFile() {
+        return tencentAsrCredentialsFile;
+    }
+
+    public void setTencentAsrCredentialsFile(String tencentAsrCredentialsFile) {
+        this.tencentAsrCredentialsFile = tencentAsrCredentialsFile;
     }
 
     public String getAsrUrl() {

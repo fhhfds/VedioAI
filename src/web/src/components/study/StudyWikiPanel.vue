@@ -195,7 +195,7 @@ function time(ms: number) {
         <legend>来源字幕</legend>
         <label v-for="anchor in draft.anchors" :key="anchor.citationId">
           <input v-model="draft.selected" type="checkbox" :value="anchor.citationId">
-          <span>{{ time(anchor.startMs) }} · {{ anchor.mediaTitle }}<small>{{ anchor.quote }}</small></span>
+          <span>{{ time(anchor.focus?.startMs ?? anchor.startMs) }} · {{ anchor.mediaTitle }}<small>{{ anchor.focus?.quote ?? anchor.quote }}</small></span>
         </label>
       </fieldset>
       <div class="actions">
@@ -219,8 +219,8 @@ function time(ms: number) {
             <p class="body-text">{{ card.body }}</p>
             <div class="actions">
               <button v-for="anchor in card.anchors" :key="anchor.citationId" type="button" class="wiki-btn"
-                :disabled="busy || !anchor.clickable" :title="anchor.quote" @click="openSource(card.cardId, anchor.citationId)">
-                {{ time(anchor.startMs) }} · {{ anchor.mediaTitle }}{{ anchor.clickable ? '' : ' · 来源不可用' }}
+                :disabled="busy || !anchor.clickable" :title="anchor.focus?.quote ?? anchor.quote" @click="openSource(card.cardId, anchor.citationId)">
+                {{ time(anchor.focus?.startMs ?? anchor.startMs) }} · {{ anchor.mediaTitle }}{{ anchor.clickable ? '' : ' · 来源不可用' }}
               </button>
             </div>
           </details>

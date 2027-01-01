@@ -114,6 +114,53 @@ class LongTranscriptRecoveryIT extends IdentityIntegrationTestBase {
         assertFalse(speech.calls.containsKey(course.mediaUid() + ":598000"));
     }
 
+    @Test
+    void usesNewProviderOnlyForUnfinishedPartsAndKeepsOldResults() throws Exception {
+        var owner = registerUser("转写供应商切换验收");
+        var client = loggedIn(owner.email(), owner.password());
+        var course = course(client, owner.userId(), 1_205_000);
+        indexWorker.runJob(course.indexJob(), null);
+        assertTrue(asrWorker.runOnce());
+        var completed = firstPart(course);
+        speech.rejectNext.set(true);
+        assertTrue(asrWorker.runOnce());
+        assertEquals("FAILED", member(client, course).path("indexStatus").asText());
+
+        speech.useTencent.set(true);
+        try {
+            var retry = client.post("/api/study/workspaces/" + course.workspace() + "/media/" + course.mediaUid() + "/index-jobs", "{}");
+            assertEquals(202, retry.status(), retry.body());
+            var indexUid = json.readTree(retry.body()).path("data").path("indexJobId").asText();
+            indexWorker.runJob(indexUid, null);
+            assertEquals(1, member(client, course).path("transcriptPartsDone").asInt());
+            assertTrue(asrWorker.runOnce());
+            assertTrue(asrWorker.runOnce());
+            assertEquals(1, speech.calls.get(course.mediaUid() + ":0"));
+            assertEquals(completed, firstPart(course));
+            assertEquals(List.of("siliconflow:test-asr", "tencent:16k_zh", "tencent:16k_zh"), jdbcTemplate.queryForList("""
+                    SELECT CONCAT(asr_provider, ':', asr_model) FROM media_transcription_part
+                    WHERE media_id = ? AND status = 'SUCCEEDED' ORDER BY part_no
+                    """, String.class, course.mediaId()));
+            assertEquals(2, jdbcTemplate.queryForObject("""
+                    SELECT COUNT(*) FROM ai_token_usage WHERE owner_id = ? AND ref_type = 'MEDIA_ASR'
+                      AND provider = 'tencent' AND status = 'SUCCEEDED'
+                    """, Integer.class, owner.userId()));
+            assertEquals("mixed", jdbcTemplate.queryForObject("SELECT asr_model FROM media_transcript WHERE media_id = ?", String.class, course.mediaId()));
+            indexWorker.runJob(indexUid, null);
+            assertEquals("READY", member(client, course).path("indexStatus").asText());
+            assertEquals("SEGMENT", member(client, course).path("transcriptGranularity").asText());
+        } finally {
+            speech.useTencent.set(false);
+        }
+    }
+
+    private Map<String, Object> firstPart(Course course) {
+        return jdbcTemplate.queryForMap("""
+                SELECT result_json, request_id, provider_trace_id, attempt_no, asr_provider, asr_model
+                FROM media_transcription_part WHERE media_id = ? AND part_no = 0
+                """, course.mediaId());
+    }
+
     private Course course(TestAccountClient client, String owner, long duration) throws Exception {
         String uid = Phase2TestFixtures.createReadyMedia(jdbcTemplate, owner, "长课.mp4");
         long media = StudyTestFixtures.mediaInternalId(jdbcTemplate, uid);
@@ -163,8 +210,10 @@ class LongTranscriptRecoveryIT extends IdentityIntegrationTestBase {
         final Map<String, Integer> calls = new ConcurrentHashMap<>();
         final AtomicBoolean rateLimitNext = new AtomicBoolean();
         final AtomicBoolean rejectNext = new AtomicBoolean();
+        final AtomicBoolean useTencent = new AtomicBoolean();
         @Override public boolean isEnabled() { return true; }
-        @Override public String modelName() { return "test-asr"; }
+        @Override public String providerName() { return useTencent.get() ? "tencent" : "siliconflow"; }
+        @Override public String modelName() { return useTencent.get() ? "16k_zh" : "test-asr"; }
         @Override public TranscriptPayload transcribeDetailed(String key, Long duration) { throw new AssertionError("Long audio used the short path"); }
         @Override public WindowResult transcribeWindow(String key, long start, long duration, String request, Runnable beforeSend) {
             beforeSend.run();

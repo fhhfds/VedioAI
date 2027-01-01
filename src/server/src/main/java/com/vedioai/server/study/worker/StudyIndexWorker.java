@@ -153,15 +153,15 @@ public class StudyIndexWorker {
                         return true;
                     }
                     if (LongTranscriptService.requiresSegments(job.durationMs())) {
-                        longTranscripts.await(job.ownerId(), job.mediaId(), job.durationMs(), asrPort.modelName(),
+                        longTranscripts.await(job.ownerId(), job.mediaId(), job.durationMs(), asrPort.providerName(), asrPort.modelName(),
                                 Dependent.STUDY, job.id(), job.fenceToken());
                         return true;
                     }
-                    UsageReservation asrReservation = governanceService.reserve(
+                    UsageReservation asrReservation = governanceService.reserveAsr(
                             job.ownerId(),
                             "STUDY_INDEX",
                             job.indexJobUid(),
-                            "STUDY_ASR",
+                            asrPort.providerName(),
                             asrPort.modelName(),
                             properties.getReserveEmbeddingTokens(),
                             MDC.get("traceId"));

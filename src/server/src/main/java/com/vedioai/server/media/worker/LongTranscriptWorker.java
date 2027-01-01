@@ -78,7 +78,7 @@ public class LongTranscriptWorker {
                 jobs.defer(part, 5);
             } else if (part.exhausted()) {
                 jobs.fail(part, "ASR_RETRY_LIMIT", null, null);
-            } else if (!part.model().equals(adapter.modelName())) {
+            } else if (!part.provider().equals(adapter.providerName()) || !part.model().equals(adapter.modelName())) {
                 jobs.fail(part, "ASR_SOURCE_CHANGED", null, null);
             } else {
                 transcribe(part);
@@ -131,7 +131,7 @@ public class LongTranscriptWorker {
 
     private UsageReservation enter(Part part, String requestId) {
         return transactions.execute(status -> {
-            var reservation = governance.reserve(part.owner(), REF, part.ref(), "STUDY_ASR", part.model(),
+            var reservation = governance.reserveAsr(part.owner(), REF, part.ref(), part.provider(), part.model(),
                     study.getReserveEmbeddingTokens(), MDC.get("traceId"));
             if (!jobs.markSending(part, requestId)) throw new ClaimLost();
             return reservation;

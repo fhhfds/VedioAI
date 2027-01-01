@@ -42,7 +42,8 @@ public class LongTranscriptService {
     }
 
     @Transactional
-    public void await(String owner, long mediaId, long duration, String model, Dependent dependent, long id, long fence) {
+    public void await(String owner, long mediaId, long duration, String provider, String model,
+            Dependent dependent, long id, long fence) {
         List<Long> assets = db.queryForList("""
                 SELECT file_asset_id FROM media WHERE id = ? AND owner_id = ? AND status = 'READY'
                   AND file_asset_id IS NOT NULL FOR UPDATE
@@ -61,9 +62,9 @@ public class LongTranscriptService {
         if (job == null) {
             int count = Math.toIntExact((duration - 1) / WINDOW_MS + 1);
             db.update("""
-                    INSERT INTO media_transcription_job (media_id,file_asset_id,asr_model,duration_ms,window_ms,overlap_ms,total_parts)
-                    VALUES (?,?,?,?,?,?,?)
-                    """, mediaId, asset, model, duration, WINDOW_MS, OVERLAP_MS, count);
+                    INSERT INTO media_transcription_job (media_id,file_asset_id,asr_provider,asr_model,duration_ms,window_ms,overlap_ms,total_parts)
+                    VALUES (?,?,?,?,?,?,?,?)
+                    """, mediaId, asset, provider, model, duration, WINDOW_MS, OVERLAP_MS, count);
             List<Object[]> parts = new ArrayList<>();
             for (int part = 0; part < count; part++) {
                 long start = (long) part * WINDOW_MS;
@@ -76,7 +77,7 @@ public class LongTranscriptService {
                     """, parts);
             job = lockJob(mediaId);
         }
-        if (job.asset() != asset || !job.model().equals(model)) {
+        if (job.asset() != asset) {
             failWaiting(mediaId, "ASR_SOURCE_CHANGED");
         } else if ("UNKNOWN".equals(job.status())) {
             failWaiting(mediaId, UNKNOWN);
@@ -91,18 +92,34 @@ public class LongTranscriptService {
                 publish(mediaId, owner, job);
                 return;
             }
+            if (!job.matches(provider, model) && hasUnsettledParts(mediaId)) {
+                failWaiting(mediaId, "ASR_SOURCE_CHANGED");
+                return;
+            }
             db.update("""
                     UPDATE media_transcription_part SET status = 'QUEUED', attempt_no = 0, failure_code = NULL,
                       next_attempt_at = UTC_TIMESTAMP(3) WHERE media_id = ? AND status = 'FAILED'
                     """, mediaId);
-            db.update("UPDATE media_transcription_job SET status = 'ACTIVE', failure_code = NULL WHERE media_id = ?", mediaId);
+            db.update("""
+                    UPDATE media_transcription_job SET status = 'ACTIVE', failure_code = NULL, asr_provider = ?, asr_model = ?
+                    WHERE media_id = ?
+                    """, provider, model, mediaId);
+        } else if (!job.matches(provider, model)) {
+            failWaiting(mediaId, "ASR_SOURCE_CHANGED");
         }
+    }
+
+    private boolean hasUnsettledParts(long mediaId) {
+        return Boolean.TRUE.equals(db.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM media_transcription_part
+                  WHERE media_id = ? AND status IN ('RUNNING','SENDING','UNKNOWN'))
+                """, Boolean.class, mediaId));
     }
 
     @Transactional
     public Part claim() {
         var parts = db.query("""
-                SELECT p.*, j.asr_model, j.status AS job_status, m.owner_id, a.object_key
+                SELECT p.*, j.asr_model AS job_model, j.asr_provider AS job_provider, j.status AS job_status, m.owner_id, a.object_key
                 FROM media_transcription_part p JOIN media_transcription_job j ON j.media_id = p.media_id
                 JOIN media m ON m.id = j.media_id AND m.file_asset_id = j.file_asset_id AND m.status = 'READY'
                 JOIN file_asset a ON a.id = j.file_asset_id
@@ -110,7 +127,7 @@ public class LongTranscriptService {
                    OR (p.status IN ('RUNNING','SENDING') AND p.lease_until <= UTC_TIMESTAMP(3))
                 ORDER BY (p.status = 'SENDING') DESC, p.part_no, p.id LIMIT 1 FOR UPDATE OF p SKIP LOCKED
                 """, (rs, number) -> new Part(rs.getLong("id"), rs.getLong("media_id"), rs.getString("owner_id"),
-                rs.getString("object_key"), rs.getString("asr_model"), rs.getInt("part_no"),
+                rs.getString("object_key"), rs.getString("job_provider"), rs.getString("job_model"), rs.getInt("part_no"),
                 rs.getLong("extract_start_ms"), rs.getLong("extract_end_ms"), rs.getLong("fence_token") + 1,
                 rs.getInt("attempt_no") + 1, rs.getString("status"), rs.getString("job_status")));
         if (parts.isEmpty()) return null;
@@ -132,10 +149,10 @@ public class LongTranscriptService {
     public boolean markSending(Part part, String requestId) {
         return db.update("""
                 UPDATE media_transcription_part p JOIN media_transcription_job j ON j.media_id = p.media_id
-                SET p.status = 'SENDING', p.request_id = ?
+                SET p.status = 'SENDING', p.request_id = ?, p.asr_provider = j.asr_provider, p.asr_model = j.asr_model
                 WHERE p.id = ? AND p.fence_token = ? AND p.status = 'RUNNING' AND j.status = 'ACTIVE'
-                  AND p.lease_until > UTC_TIMESTAMP(3)
-                """, requestId, part.id(), part.fence()) == 1;
+                  AND j.asr_provider = ? AND j.asr_model = ? AND p.lease_until > UTC_TIMESTAMP(3)
+                """, requestId, part.id(), part.fence(), part.provider(), part.model()) == 1;
     }
 
     public void defer(Part part, int delay) {
@@ -190,8 +207,13 @@ public class LongTranscriptService {
             stopJob(mediaId, "FAILED", "TRANSCRIPT_EMPTY");
             return;
         }
-        var claim = transcripts.tryClaimRunning(mediaId, owner, job.model(), job.duration());
-        boolean saved = claim.isPresent() && transcripts.saveReady(mediaId, owner, job.model(), merged.language(),
+        var models = db.query("""
+                SELECT DISTINCT COALESCE(asr_provider, ?), COALESCE(asr_model, ?)
+                FROM media_transcription_part WHERE media_id = ? AND status = 'SUCCEEDED'
+                """, (rs, index) -> rs.getString(2), job.provider(), job.model(), mediaId);
+        String model = models.size() == 1 ? models.getFirst() : "mixed";
+        var claim = transcripts.tryClaimRunning(mediaId, owner, model, job.duration());
+        boolean saved = claim.isPresent() && transcripts.saveReady(mediaId, owner, model, merged.language(),
                 merged.fullText(), job.duration(), merged.segments(), claim.get());
         if (!saved && transcripts.findReadyText(owner, mediaId).isEmpty()) {
             stopJob(mediaId, "FAILED", "TRANSCRIPT_PUBLISH_FAILED");
@@ -266,10 +288,10 @@ public class LongTranscriptService {
 
     private Job lockJob(long mediaId) {
         return db.query("""
-                SELECT file_asset_id,asr_model,duration_ms,total_parts,done_parts,status,failure_code
+                SELECT file_asset_id,asr_provider,asr_model,duration_ms,total_parts,done_parts,status,failure_code
                 FROM media_transcription_job WHERE media_id = ? FOR UPDATE
-                """, (rs, index) -> new Job(rs.getLong(1), rs.getString(2), rs.getLong(3), rs.getInt(4), rs.getInt(5),
-                rs.getString(6), rs.getString(7)), mediaId).stream().findFirst().orElse(null);
+                """, (rs, index) -> new Job(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getLong(4), rs.getInt(5),
+                rs.getInt(6), rs.getString(7), rs.getString(8)), mediaId).stream().findFirst().orElse(null);
     }
 
     private void stopJob(long mediaId, String status, String code) {
@@ -334,10 +356,14 @@ public class LongTranscriptService {
         }
     }
 
-    private record Job(long asset, String model, long duration, int total, int done, String status, String failure) { }
+    private record Job(long asset, String provider, String model, long duration, int total, int done, String status, String failure) {
+        boolean matches(String provider, String model) {
+            return this.provider.equals(provider) && this.model.equals(model);
+        }
+    }
     record Window(long start, long end, long extractStart, long extractEnd, TranscriptPayload result) { }
     private record TimedSegment(TranscriptSegment segment, int window, boolean owned) { }
-    public record Part(long id, long media, String owner, String objectKey, String model, int number,
+    public record Part(long id, long media, String owner, String objectKey, String provider, String model, int number,
             long start, long end, long fence, int attempt, String previousStatus, String jobStatus) {
         public String ref() { return "part-" + id; }
         public boolean exhausted() { return attempt > MAX_ATTEMPTS; }

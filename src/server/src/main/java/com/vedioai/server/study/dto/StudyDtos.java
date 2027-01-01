@@ -154,8 +154,23 @@ public final class StudyDtos {
             String granularity,
             Integer segmentSeq,
             boolean clickable,
-            String unavailableReason) {
+            String unavailableReason,
+            CitationFocus focus) {
+
+        public CitationView(String citationId, String chunkUid, String mediaId, String mediaTitle,
+                int indexVersion, String transcriptVersion, long startMs, long endMs, String quote,
+                String sourceType, String granularity, Integer segmentSeq, boolean clickable, String unavailableReason) {
+            this(citationId, chunkUid, mediaId, mediaTitle, indexVersion, transcriptVersion, startMs, endMs,
+                    quote, sourceType, granularity, segmentSeq, clickable, unavailableReason, null);
+        }
+
+        public CitationView withFocus(CitationFocus newFocus) {
+            return new CitationView(citationId, chunkUid, mediaId, mediaTitle, indexVersion, transcriptVersion, startMs, endMs,
+                    quote, sourceType, granularity, segmentSeq, clickable, unavailableReason, newFocus);
+        }
     }
+
+    public record CitationFocus(long startMs, String quote) { }
 
     public record ToolStepView(
             String stepId,
