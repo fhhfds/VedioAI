@@ -20,7 +20,7 @@ import org.springframework.stereotype.Service;
 public class ArtifactService {
 
     private static final Set<String> KINDS = Set.of(
-            "HIGHLIGHT_ZIP", "NARRATION_MP4", "SUBTITLE", "EDL", "AUDIO_MP3");
+            "HIGHLIGHT_ZIP", "NARRATION_MP4", "SUBTITLE", "EDL", "AUDIO_MP3", "STUDY_NOTE_MD");
 
     private final ArtifactRepository repository;
     private final ArtifactProperties properties;
@@ -57,6 +57,11 @@ public class ArtifactService {
     public String registerCourseAudio(String ownerId, long workspaceId, String sourceUid, String objectKey,
             String fileName, long sizeBytes) {
         return repository.registerCourseAudio(ownerId, workspaceId, sourceUid, objectKey, fileName, sizeBytes, retentionDeadline());
+    }
+
+    public String registerCourseNote(String ownerId, long workspaceId, String sourceUid, String objectKey,
+            String fileName, long sizeBytes) {
+        return repository.registerCourseNote(ownerId, workspaceId, sourceUid, objectKey, fileName, sizeBytes, retentionDeadline());
     }
 
     private Timestamp retentionDeadline() {

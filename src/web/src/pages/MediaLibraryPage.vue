@@ -1022,7 +1022,7 @@ function coverTone(id: string, status: MediaStatus) {
                     <svg v-if="!playbackLoading" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                       <path d="M8 5v14l11-7z" />
                     </svg>
-                    <span v-else class="mono" style="font-size: 11px;">…</span>
+                    <span v-else class="mono" style="font-size: var(--fs-micro);">…</span>
                   </button>
                   <span v-else class="poster-status">{{ statusLabel(detail.status) }}</span>
                   <span class="cover-duration mono">{{ formatDuration(detail.durationMs) }}</span>
@@ -1310,7 +1310,7 @@ function coverTone(id: string, status: MediaStatus) {
   justify-content: space-between;
   padding: 2px 4px;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   font-weight: 600;
 }
 
@@ -1359,7 +1359,7 @@ function coverTone(id: string, status: MediaStatus) {
   background: transparent;
   color: var(--text-secondary);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   text-align: left;
   cursor: pointer;
 }
@@ -1387,7 +1387,7 @@ function coverTone(id: string, status: MediaStatus) {
 .folder-count {
   flex: 0 0 auto;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-micro);
 }
 
 .folder-actions {
@@ -1428,13 +1428,13 @@ function coverTone(id: string, status: MediaStatus) {
 .folder-hint {
   margin: 4px 8px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-meta);
 }
 
 .folder-action-error {
   margin: 0;
   color: var(--error);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   line-height: 1.5;
 }
 
@@ -1491,7 +1491,7 @@ function coverTone(id: string, status: MediaStatus) {
   border-radius: 8px;
   background: transparent;
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--fs-ui);
   transition: border-color 150ms ease;
 }
 
@@ -1521,7 +1521,7 @@ function coverTone(id: string, status: MediaStatus) {
   border-radius: 6px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   font-weight: 540;
   white-space: nowrap;
   cursor: pointer;
@@ -1552,7 +1552,7 @@ function coverTone(id: string, status: MediaStatus) {
   border-radius: 8px;
   background: var(--inset);
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   cursor: pointer;
 }
 
@@ -1565,7 +1565,7 @@ function coverTone(id: string, status: MediaStatus) {
 
 .media-state h2 {
   margin: 0 0 12px;
-  font-size: 15px;
+  font-size: var(--fs-card-title);
   font-weight: 600;
 }
 
@@ -1573,7 +1573,7 @@ function coverTone(id: string, status: MediaStatus) {
   margin: 0 auto 14px;
   max-width: 480px;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--fs-ui);
 }
 
 .media-error {
@@ -1752,7 +1752,7 @@ function coverTone(id: string, status: MediaStatus) {
   border-radius: 6px;
   background: rgb(232 160 62 / 94%);
   color: #140e04;
-  font-size: 11px;
+  font-size: var(--fs-micro);
   font-weight: 560;
   backdrop-filter: blur(8px);
   cursor: pointer;
@@ -1803,7 +1803,7 @@ function coverTone(id: string, status: MediaStatus) {
   border-radius: 6px;
   background: rgb(10 10 14 / 76%);
   color: #f4f4f6;
-  font-size: 11px;
+  font-size: var(--fs-micro);
   backdrop-filter: blur(6px);
 }
 
@@ -1847,7 +1847,7 @@ function coverTone(id: string, status: MediaStatus) {
 .media-card-title h2 {
   margin: 0;
   overflow: hidden;
-  font-size: 14px;
+  font-size: var(--fs-body);
   font-weight: 600;
   letter-spacing: -0.01em;
   text-overflow: ellipsis;
@@ -1863,7 +1863,7 @@ function coverTone(id: string, status: MediaStatus) {
   border-radius: 999px;
   background: var(--amber-soft);
   color: var(--amber);
-  font-size: 11px;
+  font-size: var(--fs-micro);
   font-weight: 580;
 }
 
@@ -1901,7 +1901,7 @@ function coverTone(id: string, status: MediaStatus) {
   background: var(--inset);
   color: var(--text-secondary);
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--fs-micro);
   cursor: pointer;
 }
 
@@ -1921,7 +1921,7 @@ function coverTone(id: string, status: MediaStatus) {
   justify-content: space-between;
   gap: 10px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-meta);
 }
 
 .list-quick-actions {
@@ -1933,7 +1933,7 @@ function coverTone(id: string, status: MediaStatus) {
 .list-chip {
   min-height: 28px;
   padding: 0 10px;
-  font-size: 12px;
+  font-size: var(--fs-meta);
 }
 
 .media-pagination {
@@ -1944,13 +1944,13 @@ function coverTone(id: string, status: MediaStatus) {
   gap: 14px;
   margin-top: 6px;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
 }
 
 .page-btn {
   min-height: 32px;
   padding: 0 12px;
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
 }
 
 .media-drawer-backdrop {
@@ -1985,7 +1985,7 @@ function coverTone(id: string, status: MediaStatus) {
 .media-drawer-header h2 {
   margin: 0;
   overflow: hidden;
-  font-size: 16.5px;
+  font-size: var(--fs-card-title);
   font-weight: 620;
   letter-spacing: -0.02em;
   text-overflow: ellipsis;
@@ -2066,7 +2066,7 @@ function coverTone(id: string, status: MediaStatus) {
   border-radius: 999px;
   background: rgb(12 12 16 / 72%);
   color: #d6d6de;
-  font-size: 12px;
+  font-size: var(--fs-meta);
 }
 
 .inspector-handoff {
@@ -2090,7 +2090,7 @@ function coverTone(id: string, status: MediaStatus) {
   border-radius: 9px;
   background: var(--inset);
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
 }
 
 .detail-folder-field select {
@@ -2103,13 +2103,13 @@ function coverTone(id: string, status: MediaStatus) {
   background: var(--panel);
   color: var(--text);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
 }
 
 .facts-section h3 {
   margin: 0 0 10px;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   font-weight: 600;
 }
 
@@ -2130,13 +2130,13 @@ function coverTone(id: string, status: MediaStatus) {
 
 .media-facts dt {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-micro);
 }
 
 .media-facts dd {
   margin: 3px 0 0;
   overflow: hidden;
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   font-weight: 540;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2146,7 +2146,7 @@ function coverTone(id: string, status: MediaStatus) {
   padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
 }
 
 .inspector-alert strong {
@@ -2229,7 +2229,7 @@ function coverTone(id: string, status: MediaStatus) {
 
 .folder-dialog h2 {
   margin: 0;
-  font-size: 16.5px;
+  font-size: var(--fs-card-title);
   font-weight: 620;
   letter-spacing: -0.02em;
 }
@@ -2242,7 +2242,7 @@ function coverTone(id: string, status: MediaStatus) {
   background: var(--inset);
   color: var(--text);
   font: inherit;
-  font-size: 13.5px;
+  font-size: var(--fs-ui);
 }
 
 .folder-name-input:focus {
@@ -2253,7 +2253,7 @@ function coverTone(id: string, status: MediaStatus) {
 .folder-dialog-error {
   margin: 0;
   color: var(--error);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
 }
 
 .folder-dialog-actions {
@@ -2270,7 +2270,7 @@ function coverTone(id: string, status: MediaStatus) {
   margin: -6px 0 0;
   overflow: hidden;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2288,7 +2288,7 @@ function coverTone(id: string, status: MediaStatus) {
   display: grid;
   gap: 6px;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   font-weight: 550;
 }
 
@@ -2300,7 +2300,7 @@ function coverTone(id: string, status: MediaStatus) {
   background: var(--inset);
   color: var(--text);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-ui);
 }
 
 .course-select:focus {
@@ -2311,7 +2311,7 @@ function coverTone(id: string, status: MediaStatus) {
 .course-hint {
   margin: 4px 0;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
 }
 
 .course-success {
@@ -2321,7 +2321,7 @@ function coverTone(id: string, status: MediaStatus) {
   border-radius: 9px;
   background: var(--ok-soft);
   color: var(--ok);
-  font-size: 13px;
+  font-size: var(--fs-ui);
   font-weight: 560;
 }
 

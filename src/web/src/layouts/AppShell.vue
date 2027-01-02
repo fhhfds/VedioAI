@@ -59,6 +59,29 @@ const hasFinishedTasks = computed(() =>
 function togglePanel(panel: Panel) {
   logoutError.value = ''
   activePanel.value = activePanel.value === panel ? null : panel
+  if (activePanel.value === 'tasks' && auth.session.status === 'authenticated') {
+    void tasksStore.refreshRemoteTasks()
+  }
+}
+
+function remoteStatusLabel(status: string) {
+  if (status.endsWith('QUEUED')) return '排队中'
+  if (status.endsWith('RUNNING')) return '处理中'
+  if (status === 'DRAFT') return '待确认'
+  if (status === 'UNKNOWN') return '待核对'
+  if (status === 'FAILED') return '失败'
+  return status
+}
+
+function openRemoteTask(task: { workspaceId: string | null; tab: string; mediaId: string | null }) {
+  activePanel.value = null
+  if (task.workspaceId) {
+    const query: Record<string, string> = { workspaceId: task.workspaceId, tab: task.tab }
+    if (task.mediaId) query.mediaId = task.mediaId
+    void router.push({ name: 'study', query })
+  } else {
+    void router.push({ name: 'study' })
+  }
 }
 
 async function signOut() {
@@ -135,6 +158,9 @@ onMounted(() => {
   document.addEventListener('touchstart', markActivity, { passive: true })
   document.addEventListener('visibilitychange', onVisibilityChange)
   idleTimer = window.setInterval(() => void checkIdle(), 15_000)
+  if (auth.session.status === 'authenticated') {
+    void tasksStore.refreshRemoteTasks()
+  }
   void fetchAuthPolicy()
     .then((policy) => { idleSeconds.value = policy.idleTimeoutSeconds })
     .catch(() => {})
@@ -301,7 +327,7 @@ onUnmounted(() => {
                   >清理已完成</button>
                 </div>
 
-                <p v-if="tasksStore.tasks.length === 0" class="task-empty">暂无进行中的任务</p>
+                <p v-if="tasksStore.tasks.length === 0 && tasksStore.remoteTasks.length === 0" class="task-empty">暂无进行中的任务</p>
 
                 <ul v-else class="task-list">
                   <li v-for="item in tasksStore.tasks" :key="item.id" class="task-item">
@@ -315,6 +341,19 @@ onUnmounted(() => {
                     <div v-if="item.progress !== null" class="task-bar">
                       <span :class="item.status" :style="{ width: `${Math.min(100, Math.max(0, item.progress))}%` }"></span>
                     </div>
+                  </li>
+                  <li v-for="item in tasksStore.remoteTasks" :key="item.taskId" class="task-item">
+                    <button type="button" class="task-item-link" @click="openRemoteTask(item)">
+                      <div class="task-item-top">
+                        <span class="task-item-name" :title="item.title">{{ item.title }}</span>
+                        <span :class="['task-item-pct', 'mono', item.status === 'FAILED' || item.status === 'UNKNOWN' ? 'error' : 'running']">
+                          {{ item.progress !== null && item.status.endsWith('RUNNING') ? `${item.progress}%` : remoteStatusLabel(item.status) }}
+                        </span>
+                      </div>
+                      <div class="task-item-stage">
+                        {{ item.workspaceName || '课程工作台' }}<template v-if="item.failureCode"> · {{ item.failureCode }}</template>
+                      </div>
+                    </button>
                   </li>
                 </ul>
               </section>
@@ -385,7 +424,7 @@ onUnmounted(() => {
 <style scoped>
 .shell {
   display: grid;
-  grid-template-columns: 228px minmax(0, 1fr);
+  grid-template-columns: 244px minmax(0, 1fr);
   min-height: 100vh;
   min-height: 100dvh;
   background: var(--bg);
@@ -411,7 +450,7 @@ onUnmounted(() => {
   padding: 8px 10px;
   border-radius: 9px;
   color: var(--text);
-  font-size: 15px;
+  font-size: var(--fs-card-title);
   font-weight: 650;
   letter-spacing: -0.03em;
 }
@@ -437,7 +476,7 @@ onUnmounted(() => {
 .nav-group-label {
   padding: 0 10px 6px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-micro);
   font-weight: 550;
   letter-spacing: 0.06em;
 }
@@ -453,10 +492,10 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8.5px 10px;
+  padding: 9px 10px;
   border-radius: 8px;
   color: var(--text-secondary);
-  font-size: 13.5px;
+  font-size: var(--fs-ui);
   font-weight: 530;
   transition: background-color 150ms ease, color 150ms ease;
 }
@@ -512,7 +551,7 @@ onUnmounted(() => {
   border-radius: 5px;
   background: var(--hover);
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--fs-micro);
 }
 
 .workspace {
@@ -526,7 +565,7 @@ onUnmounted(() => {
   top: 0;
   z-index: 20;
   display: flex;
-  height: 56px;
+  height: 60px;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -537,7 +576,7 @@ onUnmounted(() => {
 
 .location {
   overflow: hidden;
-  font-size: 14px;
+  font-size: var(--fs-body);
   font-weight: 600;
   letter-spacing: -0.01em;
   text-overflow: ellipsis;
@@ -556,15 +595,15 @@ onUnmounted(() => {
 
 .topbar-pill {
   display: inline-flex;
-  height: 32px;
+  height: 36px;
   align-items: center;
   gap: 7px;
-  padding: 0 11px;
+  padding: 0 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   font-weight: 550;
   cursor: pointer;
   transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
@@ -591,13 +630,13 @@ onUnmounted(() => {
 
 .task-count {
   color: var(--amber);
-  font-size: 11px;
+  font-size: var(--fs-micro);
 }
 
 .account-button {
   display: grid;
-  width: 32px;
-  height: 32px;
+  width: 36px;
+  height: 36px;
   place-items: center;
   padding: 0;
   border: 1px solid var(--line-strong);
@@ -614,7 +653,7 @@ onUnmounted(() => {
 }
 
 .account-initial {
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   font-weight: 650;
   line-height: 1;
 }
@@ -649,7 +688,7 @@ onUnmounted(() => {
 
 .task-panel-header h2 {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--fs-ui);
   font-weight: 620;
 }
 
@@ -659,7 +698,7 @@ onUnmounted(() => {
   border-radius: 5px;
   background: transparent;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--fs-micro);
   cursor: pointer;
 }
 
@@ -671,7 +710,7 @@ onUnmounted(() => {
 .task-empty {
   margin: 12px 0;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   text-align: center;
 }
 
@@ -695,7 +734,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   font-weight: 560;
 }
 
@@ -707,7 +746,7 @@ onUnmounted(() => {
 
 .task-item-pct {
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: var(--fs-micro);
   color: var(--amber);
 }
 
@@ -722,7 +761,7 @@ onUnmounted(() => {
 .task-item-stage {
   margin-top: 3px;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--fs-micro);
 }
 
 .task-bar {
@@ -749,8 +788,19 @@ onUnmounted(() => {
   background: var(--error);
 }
 
+.task-item-link {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
 .account-panel {
-  width: 210px;
+  width: 230px;
   padding: 7px;
 }
 
@@ -764,7 +814,7 @@ onUnmounted(() => {
 
 .account-identity strong {
   overflow: hidden;
-  font-size: 13px;
+  font-size: var(--fs-ui);
   font-weight: 620;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -773,7 +823,7 @@ onUnmounted(() => {
 .account-identity span {
   overflow: hidden;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -782,12 +832,12 @@ onUnmounted(() => {
 .account-signout {
   display: block;
   width: 100%;
-  padding: 8px 10px;
+  padding: 9px 10px;
   border: 0;
   border-radius: 7px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--fs-ui);
   text-align: left;
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease;
@@ -814,7 +864,7 @@ onUnmounted(() => {
 .account-error {
   margin: 6px 8px 2px;
   color: var(--error);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   line-height: 1.5;
 }
 
@@ -828,7 +878,7 @@ onUnmounted(() => {
   display: flex;
   width: 100%;
   max-width: none;
-  height: calc(100dvh - 56px);
+  height: calc(100dvh - 60px);
   margin: 0;
   padding: 0;
   overflow: hidden;
@@ -899,7 +949,7 @@ onUnmounted(() => {
   }
 
   .content.full-bleed {
-    height: calc(100dvh - 56px - 56px);
+    height: calc(100dvh - 60px - 60px);
     padding: 0;
   }
 
@@ -917,10 +967,10 @@ onUnmounted(() => {
   }
 
   .mobile-nav-link {
-    padding: 7px 4px;
+    padding: 8px 4px;
     border-radius: 8px;
     color: var(--text-secondary);
-    font-size: 12px;
+    font-size: var(--fs-meta);
     font-weight: 550;
     text-align: center;
   }

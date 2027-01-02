@@ -116,7 +116,7 @@ function close() {
 
 .reauth-dialog h2 {
   margin: 0 0 6px;
-  font-size: 18px;
+  font-size: var(--fs-title);
   font-weight: 620;
   letter-spacing: -0.02em;
 }
@@ -124,7 +124,7 @@ function close() {
 .reauth-description {
   margin: 0;
   color: var(--text-secondary);
-  font-size: 13.5px;
+  font-size: var(--fs-ui);
   line-height: 1.6;
 }
 
@@ -135,13 +135,13 @@ function close() {
 }
 
 .reauth-secondary {
-  height: 36px;
-  padding: 0 14px;
+  height: 40px;
+  padding: 0 16px;
   border: 1px solid var(--line);
   border-radius: 9px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--fs-ui);
   font-weight: 560;
   cursor: pointer;
 }

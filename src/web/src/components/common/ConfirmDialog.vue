@@ -137,7 +137,7 @@ onUnmounted(() => {
 
 .confirm-body h2 {
   margin: 2px 0 6px;
-  font-size: 16.5px;
+  font-size: var(--fs-title);
   font-weight: 620;
   letter-spacing: -0.02em;
 }
@@ -145,7 +145,7 @@ onUnmounted(() => {
 .confirm-body p {
   margin: 0;
   color: var(--text-secondary);
-  font-size: 13.5px;
+  font-size: var(--fs-ui);
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
@@ -153,7 +153,7 @@ onUnmounted(() => {
 .confirm-body .confirm-error {
   margin-top: 8px;
   color: var(--error);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
 }
 
 .confirm-actions {
@@ -166,13 +166,13 @@ onUnmounted(() => {
 
 .confirm-cancel,
 .confirm-submit {
-  min-width: 78px;
-  height: 36px;
-  padding: 0 14px;
+  min-width: 84px;
+  height: 40px;
+  padding: 0 16px;
   border-radius: 9px;
   cursor: pointer;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-ui);
   font-weight: 600;
   transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
 }

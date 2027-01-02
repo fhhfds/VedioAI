@@ -1,6 +1,6 @@
 import { AuthApiError, apiRequest, fetchCsrf } from './auth'
 
-export type ArtifactKind = 'HIGHLIGHT_ZIP' | 'NARRATION_MP4' | 'SUBTITLE' | 'EDL' | 'AUDIO_MP3'
+export type ArtifactKind = 'HIGHLIGHT_ZIP' | 'NARRATION_MP4' | 'SUBTITLE' | 'EDL' | 'AUDIO_MP3' | 'STUDY_NOTE_MD'
 
 export interface Artifact {
   artifactId: string

@@ -163,26 +163,26 @@ onUnmounted(() => {
 .select-trigger {
   display: inline-flex;
   width: 100%;
-  height: 34px;
+  height: 38px;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 0 10px 0 11px;
+  padding: 0 11px 0 12px;
   border: 1px solid var(--line-strong);
   border-radius: 9px;
   background: var(--panel);
   color: var(--text);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   font-weight: 540;
   cursor: pointer;
   transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
 }
 
 .studio-select-root.sm .select-trigger {
-  height: 30px;
-  padding: 0 8px 0 10px;
+  height: 36px;
+  padding: 0 10px 0 11px;
   border-radius: 8px;
-  font-size: 12px;
+  font-size: var(--fs-meta);
 }
 
 .select-trigger:hover:not(:disabled),
@@ -245,7 +245,7 @@ onUnmounted(() => {
 .select-empty {
   padding: 12px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   text-align: center;
 }
 
@@ -255,12 +255,12 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 7px 9px;
+  padding: 8px 10px;
   border: 0;
   border-radius: 7px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: var(--fs-ui);
   text-align: left;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
@@ -291,7 +291,7 @@ onUnmounted(() => {
 
 .option-hint {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-micro);
 }
 
 .option-check {

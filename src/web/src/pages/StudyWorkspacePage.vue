@@ -37,6 +37,8 @@ import {
 } from '@/api/study'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import StudioSelect, { type SelectOption } from '@/components/common/StudioSelect.vue'
+import StudyNotesPanel, { type NoteSeed } from '@/components/study/StudyNotesPanel.vue'
+import StudyQuizPanel from '@/components/study/StudyQuizPanel.vue'
 import StudyWikiPanel from '@/components/study/StudyWikiPanel.vue'
 
 const DEFAULT_MODEL = 'deepseek-ai/DeepSeek-V3.2'
@@ -62,14 +64,51 @@ const loadingWorkspaceDetail = ref(false)
 const activeThreadId = ref('')
 const activeThreadDetail = ref<StudyThreadDetail | null>(null)
 const loadingThread = ref(false)
-const wikiOpen = ref(false)
+const activeTab = ref<'chat' | 'wiki' | 'notes' | 'quiz'>('chat')
+const wikiOpen = computed({
+  get: () => activeTab.value === 'wiki',
+  set: (value: boolean) => { activeTab.value = value ? 'wiki' : 'chat' },
+})
 const wikiSeed = ref<{ turnId: string; question: string; answer: string; citations: StudyCitation[] }>()
-watch(activeWorkspaceId, id => { if (!id) wikiOpen.value = false; wikiSeed.value = undefined })
+const noteSeed = ref<NoteSeed>()
+watch(activeWorkspaceId, id => {
+  if (!id) activeTab.value = 'chat'
+  wikiSeed.value = undefined
+  noteSeed.value = undefined
+})
+
+function setTab(tab: 'chat' | 'wiki' | 'notes' | 'quiz') {
+  activeTab.value = tab
+  if (activeWorkspaceId.value) {
+    void router.replace({
+      name: 'study',
+      query: { ...route.query, workspaceId: activeWorkspaceId.value, tab },
+    })
+  }
+}
 
 function saveAnswer(turn: { turnId: string; question: string; answer: string | null; citations: StudyCitation[] }) {
   if (!turn.answer) return
   wikiSeed.value = { turnId: turn.turnId, question: turn.question, answer: turn.answer, citations: turn.citations }
-  wikiOpen.value = true
+  setTab('wiki')
+  void nextTick(() => { if (chatScrollRef.value) chatScrollRef.value.scrollTop = 0 })
+}
+
+function addAnswerToNotes(turn: { turnId: string; question: string; answer: string | null; citations: StudyCitation[] }) {
+  if (!turn.answer) return
+  noteSeed.value = {
+    title: turn.question.slice(0, 120),
+    excerpt: turn.answer,
+    turnId: turn.turnId,
+    citationIds: turn.citations.filter(c => c.clickable).map(c => c.citationId),
+  }
+  setTab('notes')
+  void nextTick(() => { if (chatScrollRef.value) chatScrollRef.value.scrollTop = 0 })
+}
+
+function onWikiAddToNotes(seed: NoteSeed) {
+  noteSeed.value = seed
+  setTab('notes')
   void nextTick(() => { if (chatScrollRef.value) chatScrollRef.value.scrollTop = 0 })
 }
 
@@ -105,16 +144,22 @@ const legacyPopoverOpen = ref(false)
 const legacyPopoverRef = ref<HTMLElement | null>(null)
 
 // Panes & scrolling
-const leftOpen = ref(true)
+const SIDE_WIDTH_STORAGE_KEY = 'vedioai:study:sideWidth'
+const leftOpen = ref(false)
 const rightOpen = ref(true)
+const sideWidth = ref(loadSavedSideWidth())
+const resizingSide = ref(false)
 const chatScrollRef = ref<HTMLElement | null>(null)
+const composerInputRef = ref<HTMLTextAreaElement | null>(null)
 
-// Right-pane video playback
+// Center-stage video playback
 const activePreviewMediaId = ref('')
 const playbackUrl = ref('')
 const playbackLoading = ref(false)
 const playbackError = ref('')
+const currentPlaybackMs = ref(0)
 const videoRef = ref<HTMLVideoElement | null>(null)
+const panesRef = ref<HTMLElement | null>(null)
 
 // Create / Edit workspace modal
 const modalOpen = ref(false)
@@ -288,6 +333,48 @@ const activePreviewMember = computed(() =>
   workspaceMemberMap.value.get(activePreviewMediaId.value) ?? null,
 )
 
+const sidePaneStyle = computed(() => ({
+  '--side-width': `${sideWidth.value}px`,
+}))
+
+function loadSavedSideWidth(): number {
+  try {
+    const raw = Number(window.localStorage.getItem(SIDE_WIDTH_STORAGE_KEY))
+    if (Number.isFinite(raw) && raw >= 360 && raw <= 680) return Math.round(raw)
+  } catch {
+    // ignore storage errors
+  }
+  return 460
+}
+
+function startSideResize(event: PointerEvent) {
+  if (window.innerWidth <= 960) return
+  event.preventDefault()
+  resizingSide.value = true
+  document.addEventListener('pointermove', onSideResizeMove)
+  document.addEventListener('pointerup', stopSideResize)
+}
+
+function onSideResizeMove(event: PointerEvent) {
+  if (!resizingSide.value || !panesRef.value) return
+  const rect = panesRef.value.getBoundingClientRect()
+  const maxWidth = Math.min(720, Math.max(420, Math.round(rect.width * 0.52)))
+  const next = Math.round(rect.right - event.clientX)
+  sideWidth.value = Math.min(maxWidth, Math.max(360, next))
+}
+
+function stopSideResize() {
+  if (!resizingSide.value) return
+  resizingSide.value = false
+  document.removeEventListener('pointermove', onSideResizeMove)
+  document.removeEventListener('pointerup', stopSideResize)
+  try {
+    window.localStorage.setItem(SIDE_WIDTH_STORAGE_KEY, String(sideWidth.value))
+  } catch {
+    // ignore storage errors
+  }
+}
+
 const filteredModalMedia = computed(() => {
   const q = modalSearch.value.trim().toLowerCase()
   if (!q) return libraryMedia.value
@@ -303,17 +390,37 @@ const usagePercent = computed(() => {
 onMounted(() => {
   if (window.innerWidth <= 960) {
     leftOpen.value = false
-    rightOpen.value = false
   }
   document.addEventListener('pointerdown', onDocumentPointerDown)
   document.addEventListener('keydown', onDocumentKeydown)
   localImportItems.value = readLocalAnalysisWorkspaces()
+  const queryTab = typeof route.query.tab === 'string' ? route.query.tab : ''
+  if (queryTab === 'wiki' || queryTab === 'notes' || queryTab === 'quiz' || queryTab === 'chat') {
+    activeTab.value = queryTab
+  }
   void init()
+})
+
+watch(() => [route.query.workspaceId, route.query.tab, route.query.mediaId, route.query.t], async ([ws, tab, mediaId, t]) => {
+  if (tab === 'wiki' || tab === 'notes' || tab === 'quiz' || tab === 'chat') {
+    activeTab.value = tab
+  }
+  if (typeof ws === 'string' && ws && ws !== activeWorkspaceId.value && workspaces.value.some(w => w.workspaceId === ws)) {
+    await selectWorkspace(ws)
+  }
+  if (typeof mediaId === 'string' && mediaId) {
+    const sec = Number(t)
+    if (Number.isFinite(sec) && sec >= 0) {
+      pendingSeek = { mediaId, seconds: sec }
+    }
+    activePreviewMediaId.value = mediaId
+  }
 })
 
 onUnmounted(() => {
   document.removeEventListener('pointerdown', onDocumentPointerDown)
   document.removeEventListener('keydown', onDocumentKeydown)
+  stopSideResize()
   stopIndexPolling()
   abortActiveAsk()
 })
@@ -497,6 +604,15 @@ async function selectWorkspace(workspaceId: string, preferredThreadId?: string) 
     activeWorkspaceDetail.value = detail
     syncWorkspaceSummaryFromDetail(detail)
     ensureValidPreviewMedia(detail.members)
+    const qMedia = typeof route.query.mediaId === 'string' ? route.query.mediaId : ''
+    const qTime = Number(route.query.t)
+    if (qMedia && detail.members.some(m => m.mediaId === qMedia)) {
+      if (Number.isFinite(qTime) && qTime >= 0) {
+        pendingSeek = { mediaId: qMedia, seconds: qTime }
+      }
+      rightOpen.value = true
+      activePreviewMediaId.value = qMedia
+    }
     scheduleIndexPolling(detail)
 
     const targetThread = preferredThreadId
@@ -510,7 +626,7 @@ async function selectWorkspace(workspaceId: string, preferredThreadId?: string) 
     } else {
       activeThreadId.value = ''
       activeThreadDetail.value = null
-      void router.replace({ name: 'study', query: { workspaceId } })
+      void router.replace({ name: 'study', query: { workspaceId, tab: activeTab.value } })
     }
   } catch (error) {
     if (seq !== workspaceSeq) return
@@ -1183,7 +1299,10 @@ async function confirmArchiveWorkspace() {
 // Playback & Citation Seeking
 async function loadPlayback(mediaId: string, isRetry = false) {
   const seq = ++playbackSeq
-  if (!isRetry) playbackRetried = false
+  if (!isRetry) {
+    playbackRetried = false
+    currentPlaybackMs.value = 0
+  }
   playbackUrl.value = ''
   playbackError.value = ''
   if (!mediaId) return
@@ -1231,13 +1350,46 @@ function onPlaybackStarted() {
 function onVideoMetadataLoaded() {
   if (pendingSeek && pendingSeek.mediaId === activePreviewMediaId.value && videoRef.value) {
     videoRef.value.currentTime = pendingSeek.seconds
+    currentPlaybackMs.value = Math.round(pendingSeek.seconds * 1000)
     void videoRef.value.play()
     pendingSeek = null
   }
 }
 
-function selectPreviewMedia(mediaId: string) {
+function onVideoTimeUpdate() {
+  if (videoRef.value && Number.isFinite(videoRef.value.currentTime)) {
+    currentPlaybackMs.value = Math.max(0, Math.round(videoRef.value.currentTime * 1000))
+  }
+}
+
+function askCurrentFrame() {
+  if (!activeWorkspaceDetail.value) return
   rightOpen.value = true
+  setTab('chat')
+  const member = activePreviewMember.value
+  if (member) {
+    if (scopeCandidates.value.some((c) => c.mediaId === member.mediaId)) {
+      askScope.value = member.mediaId
+    }
+    const clock = formatClock(currentPlaybackMs.value)
+    const prefix = `关于「${member.displayName}」${clock} 处：`
+    const existing = composerText.value.trim()
+    if (!existing) {
+      composerText.value = prefix
+    } else if (!existing.includes(clock)) {
+      composerText.value = `${prefix}${composerText.value}`
+    }
+  }
+  void nextTick(() => {
+    const el = composerInputRef.value
+    if (!el) return
+    el.focus()
+    const end = el.value.length
+    el.setSelectionRange(end, end)
+  })
+}
+
+function selectPreviewMedia(mediaId: string) {
   if (activePreviewMediaId.value === mediaId) {
     if (!playbackUrl.value) void loadPlayback(mediaId)
     return
@@ -1248,9 +1400,9 @@ function selectPreviewMedia(mediaId: string) {
 function seekCitation(citation: StudyCitation) {
   if (!citation.clickable) return
   const seconds = Math.max(0, (citation.focus?.startMs ?? citation.startMs) / 1000)
-  rightOpen.value = true
   if (activePreviewMediaId.value === citation.mediaId && videoRef.value && playbackUrl.value) {
     videoRef.value.currentTime = seconds
+    currentPlaybackMs.value = Math.round(seconds * 1000)
     void videoRef.value.play()
     return
   }
@@ -1380,7 +1532,7 @@ function formatBytes(value: number): string {
       <p>正在加载课程工作区…</p>
     </section>
 
-    <div v-else class="agent-panes">
+    <div v-else ref="panesRef" :class="['agent-panes', { resizing: resizingSide }]">
       <!-- LEFT PANE: Course Workspaces, Threads & Usage -->
       <aside v-if="leftOpen" class="pane-left">
         <div class="pane-left-head">
@@ -1544,83 +1696,34 @@ function formatBytes(value: number): string {
         </footer>
       </aside>
 
-      <!-- CENTER PANE: Course Video Bar, Conversation Stream & Composer -->
-      <section class="pane-center">
+      <!-- CENTER PANE: Dominant Video Stage & Course Strip -->
+      <main class="pane-video-stage">
         <header class="center-bar">
           <div class="center-bar-left">
             <button
-              class="bar-icon-btn"
+              class="bar-text-btn bar-toggle-btn"
+              :class="{ active: leftOpen }"
               type="button"
               :title="leftOpen ? '收起课程栏' : '展开课程栏'"
               aria-label="切换课程栏"
               @click="leftOpen = !leftOpen"
             >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                 <rect x="3" y="4" width="18" height="16" rx="2" />
                 <path d="M9 4v16" />
               </svg>
+              <span>课程栏</span>
             </button>
 
-            <div v-if="activeWorkspaceDetail" class="mounted-strip">
-              <div
-                v-for="m in workspaceMembers"
-                :key="m.mediaId"
-                :class="['course-chip', { active: m.mediaId === activePreviewMediaId }]"
-              >
-                <button
-                  type="button"
-                  class="course-chip-main"
-                  :title="m.failureMessage || m.displayName"
-                  @click="selectPreviewMedia(m.mediaId)"
-                >
-                  <span class="course-chip-name">{{ m.displayName }}</span>
-                  <span :class="['mini-tag', 'media', m.mediaStatus.toLowerCase()]">
-                    {{ mediaStatusLabel(m.mediaStatus) }}
-                  </span>
-                  <span :class="['mini-tag', 'idx', m.indexStatus.toLowerCase()]">
-                    {{ memberIndexLabel(m) }}
-                  </span>
-                  <span
-                    v-if="m.indexStatus === 'READY' && m.transcriptGranularity === 'COARSE'"
-                    class="mini-tag coarse"
-                  >粗粒度字幕</span>
-                </button>
-
-                <button
-                  v-if="m.mediaStatus === 'READY' && (m.indexStatus === 'FAILED' || m.indexStatus === 'NONE')"
-                  type="button"
-                  class="chip-action"
-                  :disabled="indexingMediaIds.includes(m.mediaId)"
-                  @click.stop="handleIndexAction(m, false)"
-                >
-                  {{ indexingMediaIds.includes(m.mediaId) ? '…' : m.indexStatus === 'FAILED' ? '重试' : '建索引' }}
-                </button>
-                <button
-                  v-else-if="m.mediaStatus === 'READY' && m.indexStatus === 'READY'"
-                  type="button"
-                  class="chip-action subtle"
-                  title="重建索引"
-                  :disabled="indexingMediaIds.includes(m.mediaId)"
-                  @click.stop="handleIndexAction(m, true)"
-                >
-                  {{ indexingMediaIds.includes(m.mediaId) ? '…' : '重建' }}
-                </button>
-              </div>
-
-              <button
-                type="button"
-                class="media-chip add-chip"
-                title="管理课程视频"
-                @click="openEditWorkspaceModal()"
-              >
-                + 视频
-              </button>
-            </div>
+            <span v-if="activeWorkspaceDetail" class="stage-ws-name" :title="activeWorkspaceDetail.name">
+              {{ activeWorkspaceDetail.name }}
+            </span>
+            <span v-if="activeWorkspaceDetail" class="stage-ws-count mono">
+              {{ readyIndexCount }}/{{ workspaceMembers.length }} 已索引
+            </span>
           </div>
 
           <div class="center-bar-right">
-            <button v-if="activeWorkspaceDetail" class="bar-text-btn" type="button" :aria-pressed="wikiOpen"
-              @click="wikiOpen = !wikiOpen">{{ wikiOpen ? '返回问答' : '课程 Wiki' }}</button>
             <div v-if="legacyLinks.length > 0" ref="legacyPopoverRef" class="legacy-wrap">
               <button
                 class="bar-text-btn"
@@ -1645,28 +1748,186 @@ function formatBytes(value: number): string {
             </div>
 
             <button
-              v-if="activeWorkspaceDetail && activeThreadId && !wikiOpen"
-              class="bar-text-btn"
-              type="button"
-              @click="startNewThread()"
-            >
-              + 新对话
-            </button>
-
-            <button
-              class="bar-icon-btn"
+              class="bar-text-btn bar-toggle-btn"
               :class="{ active: rightOpen }"
               type="button"
-              :title="rightOpen ? '收起视频面板' : '展开视频面板'"
-              aria-label="切换视频面板"
+              :title="rightOpen ? '收起问答侧栏' : '展开问答侧栏'"
+              aria-label="切换问答侧栏"
               @click="rightOpen = !rightOpen"
             >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-                <rect x="2.5" y="4.5" width="19" height="15" rx="2.5" />
-                <path d="M10 9.5L15 12l-5 2.5V9.5Z" fill="currentColor" stroke="none" />
-              </svg>
+              <span>{{ rightOpen ? '收起侧栏' : '问答 / 笔记' }}</span>
             </button>
           </div>
+        </header>
+
+        <div class="stage-body">
+          <div v-if="!activeWorkspaceDetail && !loadingWorkspaceDetail" class="stage-empty-card">
+            <div class="welcome-mark" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H9a3 3 0 0 1 3 3v14a2 2 0 0 0-2-2H4.5A2.5 2.5 0 0 1 2 15.5Z" />
+                <path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H15a3 3 0 0 0-3 3v14a2 2 0 0 1 2-2h5.5a2.5 2.5 0 0 0 2.5-2.5Z" />
+              </svg>
+            </div>
+            <h2>暂无课程工作区</h2>
+            <div class="empty-actions">
+              <button class="primary" type="button" @click="openCreateWorkspaceModal">新建课程</button>
+              <button
+                v-if="localImportItems.length > 0"
+                class="btn-ghost"
+                type="button"
+                :disabled="importingLocal"
+                @click="handleImportLocalWorkspaces"
+              >导入本地工作区</button>
+            </div>
+          </div>
+
+          <template v-else>
+            <div class="stage-video-head">
+              <div class="stage-video-title-wrap">
+                <h1 class="stage-video-title" :title="activePreviewMember?.displayName">
+                  {{ activePreviewMember?.displayName || '选择课程视频' }}
+                </h1>
+                <span v-if="activePreviewMember" class="mono stage-video-clock">
+                  {{ formatClock(currentPlaybackMs) }} / {{ formatClock(activePreviewMember.durationMs) }}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                class="ask-frame-btn"
+                :disabled="!activeWorkspaceDetail || !activePreviewMember"
+                @click="askCurrentFrame"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                </svg>
+                <span>就当前画面提问</span>
+              </button>
+            </div>
+
+            <div class="player-wrap stage-player">
+              <video
+                v-if="playbackUrl"
+                ref="videoRef"
+                class="preview-video"
+                :src="playbackUrl"
+                controls
+                playsinline
+                @playing="onPlaybackStarted"
+                @loadedmetadata="onVideoMetadataLoaded"
+                @timeupdate="onVideoTimeUpdate"
+                @error="handlePlaybackError"
+              ></video>
+              <div v-else class="preview-empty">
+                {{ playbackLoading ? '视频加载中…' : playbackError || '选择课程视频预览' }}
+              </div>
+            </div>
+
+            <section v-if="activeWorkspaceDetail" class="stage-media-section">
+              <div class="right-section-head">
+                <span>课程视频 ({{ workspaceMembers.length }})</span>
+                <button
+                  class="text-link-btn"
+                  type="button"
+                  @click="openEditWorkspaceModal()"
+                >+ 管理视频</button>
+              </div>
+
+              <p v-if="workspaceMembers.length === 0" class="right-empty">暂无视频</p>
+
+              <ul v-else class="stage-media-grid">
+                <li
+                  v-for="m in workspaceMembers"
+                  :key="m.mediaId"
+                  :class="['right-media-card', { active: m.mediaId === activePreviewMediaId }]"
+                >
+                  <button
+                    type="button"
+                    class="right-media-main"
+                    @click="selectPreviewMedia(m.mediaId)"
+                  >
+                    <div class="right-media-top">
+                      <span class="right-media-name" :title="m.displayName">{{ m.displayName }}</span>
+                      <span class="mono right-media-meta">{{ formatClock(m.durationMs) }}</span>
+                    </div>
+                    <div class="right-media-badges">
+                      <span :class="['mini-tag', 'media', m.mediaStatus.toLowerCase()]">
+                        {{ mediaStatusLabel(m.mediaStatus) }}
+                      </span>
+                      <span :class="['mini-tag', 'idx', m.indexStatus.toLowerCase()]">
+                        {{ memberIndexLabel(m) }}
+                      </span>
+                      <span
+                        v-if="m.indexStatus === 'READY' && m.chunkCount > 0"
+                        class="right-chunk-count mono"
+                      >{{ m.chunkCount }} 片段</span>
+                      <span
+                        v-if="m.indexStatus === 'READY' && m.transcriptGranularity === 'COARSE'"
+                        class="mini-tag coarse"
+                      >粗粒度字幕</span>
+                    </div>
+                  </button>
+
+                  <p v-if="m.indexStatus === 'FAILED' && m.failureMessage" class="right-media-err">
+                    {{ m.failureMessage }}
+                  </p>
+
+                  <div v-if="m.mediaStatus === 'READY'" class="right-media-ops">
+                    <button
+                      v-if="m.indexStatus === 'FAILED' || m.indexStatus === 'NONE'"
+                      type="button"
+                      class="right-op-btn"
+                      :disabled="indexingMediaIds.includes(m.mediaId)"
+                      @click="handleIndexAction(m, false)"
+                    >{{ indexingMediaIds.includes(m.mediaId) ? '提交中…' : m.indexStatus === 'FAILED' ? '重试索引' : '开始索引' }}</button>
+                    <button
+                      v-else-if="m.indexStatus === 'READY'"
+                      type="button"
+                      class="right-op-btn"
+                      :disabled="indexingMediaIds.includes(m.mediaId)"
+                      @click="handleIndexAction(m, true)"
+                    >{{ indexingMediaIds.includes(m.mediaId) ? '提交中…' : '重建索引' }}</button>
+                  </div>
+                </li>
+              </ul>
+            </section>
+          </template>
+        </div>
+      </main>
+
+      <div
+        v-if="rightOpen"
+        class="pane-divider"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="调整侧边栏宽度"
+        title="左右拖动调整宽度"
+        @pointerdown="startSideResize"
+      ></div>
+
+      <!-- RIGHT PANE: Study Side Panel (Q&A / Wiki / Notes / Quiz) -->
+      <aside v-if="rightOpen" class="pane-study-side" :style="sidePaneStyle">
+        <header class="side-bar-head">
+          <div v-if="activeWorkspaceDetail" class="workspace-tabs" role="tablist" aria-label="课程视图">
+            <button type="button" role="tab" class="bar-text-btn" :aria-selected="activeTab === 'chat'"
+              :class="{ active: activeTab === 'chat' }" @click="setTab('chat')">问答</button>
+            <button type="button" role="tab" class="bar-text-btn" :aria-selected="activeTab === 'wiki'"
+              :class="{ active: activeTab === 'wiki' }" @click="setTab('wiki')">Wiki</button>
+            <button type="button" role="tab" class="bar-text-btn" :aria-selected="activeTab === 'notes'"
+              :class="{ active: activeTab === 'notes' }" @click="setTab('notes')">笔记</button>
+            <button type="button" role="tab" class="bar-text-btn" :aria-selected="activeTab === 'quiz'"
+              :class="{ active: activeTab === 'quiz' }" @click="setTab('quiz')">自测</button>
+          </div>
+          <span v-else class="right-title">学习助手</span>
+
+          <button
+            v-if="activeWorkspaceDetail && activeThreadId && activeTab === 'chat'"
+            class="bar-text-btn"
+            type="button"
+            @click="startNewThread()"
+          >
+            + 新对话
+          </button>
         </header>
 
         <!-- Conversation Feed -->
@@ -1675,8 +1936,14 @@ function formatBytes(value: number): string {
             <p v-if="errorMessage" class="auth-message auth-field-error" role="alert">{{ errorMessage }}</p>
 
             <!-- No Workspace Empty State -->
-            <StudyWikiPanel v-if="wikiOpen && activeWorkspaceDetail" :key="activeWorkspaceDetail.workspaceId"
-              :workspace-id="activeWorkspaceDetail.workspaceId" :seed="wikiSeed" @seed-used="wikiSeed = undefined"
+            <StudyWikiPanel v-if="activeTab === 'wiki' && activeWorkspaceDetail" :key="`wiki-${activeWorkspaceDetail.workspaceId}`"
+              :workspace-id="activeWorkspaceDetail.workspaceId" :members="activeWorkspaceDetail.members" :seed="wikiSeed"
+              @seed-used="wikiSeed = undefined" @seek="seekCitation" @add-to-notes="onWikiAddToNotes" />
+            <StudyNotesPanel v-else-if="activeTab === 'notes' && activeWorkspaceDetail" :key="`notes-${activeWorkspaceDetail.workspaceId}`"
+              :workspace-id="activeWorkspaceDetail.workspaceId" :seed="noteSeed"
+              @seed-used="noteSeed = undefined" @seek="seekCitation" />
+            <StudyQuizPanel v-else-if="activeTab === 'quiz' && activeWorkspaceDetail" :key="`quiz-${activeWorkspaceDetail.workspaceId}`"
+              :workspace-id="activeWorkspaceDetail.workspaceId" :members="activeWorkspaceDetail.members"
               @seek="seekCitation" />
             <div v-else-if="!activeWorkspaceDetail && !loadingWorkspaceDetail" class="chat-welcome">
               <div class="welcome-mark" aria-hidden="true">
@@ -1761,6 +2028,8 @@ function formatBytes(value: number): string {
                     >证据不足</span>
                     <button v-if="turn.status === 'COMPLETED' && turn.turnId && turn.answer && turn.citations.some(c => c.clickable)"
                       type="button" class="turn-action-btn" @click="saveAnswer(turn)">保存为卡片</button>
+                    <button v-if="turn.status === 'COMPLETED' && turn.turnId && turn.answer"
+                      type="button" class="turn-action-btn" @click="addAnswerToNotes(turn)">加入笔记</button>
 
                     <button
                       v-if="turn.status === 'RUNNING' && turn.turnId"
@@ -1870,9 +2139,10 @@ function formatBytes(value: number): string {
         </div>
 
         <!-- Bottom Composer Dock -->
-        <div v-if="!wikiOpen" class="composer-dock">
+        <div v-if="activeTab === 'chat'" class="composer-dock">
           <div class="composer-box">
             <textarea
+              ref="composerInputRef"
               v-model="composerText"
               class="composer-input"
               rows="2"
@@ -1931,107 +2201,6 @@ function formatBytes(value: number): string {
                 </button>
               </div>
             </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- RIGHT PANE: Video Player & Course Video List -->
-      <aside v-if="rightOpen" class="pane-right">
-        <header class="right-head">
-          <span class="right-title" :title="activePreviewMember?.displayName">
-            {{ activePreviewMember?.displayName || '视频预览' }}
-          </span>
-          <span v-if="activePreviewMember" class="mono right-dur">
-            {{ formatClock(activePreviewMember.durationMs) }}
-          </span>
-        </header>
-
-        <div class="right-body">
-          <div class="player-wrap">
-            <video
-              v-if="playbackUrl"
-              ref="videoRef"
-              class="preview-video"
-              :src="playbackUrl"
-              controls
-              playsinline
-              @playing="onPlaybackStarted"
-              @loadedmetadata="onVideoMetadataLoaded"
-              @error="handlePlaybackError"
-            ></video>
-            <div v-else class="preview-empty">
-              {{ playbackLoading ? '视频加载中…' : playbackError || '选择课程视频预览' }}
-            </div>
-          </div>
-
-          <div class="right-media-section">
-            <div class="right-section-head">
-              <span>课程视频 ({{ workspaceMembers.length }})</span>
-              <button
-                v-if="activeWorkspaceDetail"
-                class="text-link-btn"
-                type="button"
-                @click="openEditWorkspaceModal()"
-              >管理</button>
-            </div>
-
-            <p v-if="workspaceMembers.length === 0" class="right-empty">暂无视频</p>
-
-            <ul v-else class="right-media-list">
-              <li
-                v-for="m in workspaceMembers"
-                :key="m.mediaId"
-                :class="['right-media-card', { active: m.mediaId === activePreviewMediaId }]"
-              >
-                <button
-                  type="button"
-                  class="right-media-main"
-                  @click="selectPreviewMedia(m.mediaId)"
-                >
-                  <div class="right-media-top">
-                    <span class="right-media-name" :title="m.displayName">{{ m.displayName }}</span>
-                    <span class="mono right-media-meta">{{ formatClock(m.durationMs) }}</span>
-                  </div>
-                  <div class="right-media-badges">
-                    <span :class="['mini-tag', 'media', m.mediaStatus.toLowerCase()]">
-                      {{ mediaStatusLabel(m.mediaStatus) }}
-                    </span>
-                    <span :class="['mini-tag', 'idx', m.indexStatus.toLowerCase()]">
-                      {{ memberIndexLabel(m) }}
-                    </span>
-                    <span
-                      v-if="m.indexStatus === 'READY' && m.chunkCount > 0"
-                      class="right-chunk-count mono"
-                    >{{ m.chunkCount }} 片段</span>
-                    <span
-                      v-if="m.indexStatus === 'READY' && m.transcriptGranularity === 'COARSE'"
-                      class="mini-tag coarse"
-                    >粗粒度字幕</span>
-                  </div>
-                </button>
-
-                <p v-if="m.indexStatus === 'FAILED' && m.failureMessage" class="right-media-err">
-                  {{ m.failureMessage }}
-                </p>
-
-                <div v-if="m.mediaStatus === 'READY'" class="right-media-ops">
-                  <button
-                    v-if="m.indexStatus === 'FAILED' || m.indexStatus === 'NONE'"
-                    type="button"
-                    class="right-op-btn"
-                    :disabled="indexingMediaIds.includes(m.mediaId)"
-                    @click="handleIndexAction(m, false)"
-                  >{{ indexingMediaIds.includes(m.mediaId) ? '提交中…' : m.indexStatus === 'FAILED' ? '重试索引' : '开始索引' }}</button>
-                  <button
-                    v-else-if="m.indexStatus === 'READY'"
-                    type="button"
-                    class="right-op-btn"
-                    :disabled="indexingMediaIds.includes(m.mediaId)"
-                    @click="handleIndexAction(m, true)"
-                  >{{ indexingMediaIds.includes(m.mediaId) ? '提交中…' : '重建索引' }}</button>
-                </div>
-              </li>
-            </ul>
           </div>
         </div>
       </aside>
@@ -2217,13 +2386,13 @@ function formatBytes(value: number): string {
 
 .gate-state h2 {
   margin: 0;
-  font-size: 16px;
+  font-size: var(--fs-card-title);
 }
 
 .gate-state p {
   margin: 0;
   color: var(--text-secondary);
-  font-size: 13.5px;
+  font-size: var(--fs-ui);
 }
 
 .gate-state.error p {
@@ -2238,11 +2407,16 @@ function formatBytes(value: number): string {
   width: 100%;
 }
 
+.agent-panes.resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
 /* ======================== Left Pane ======================== */
 .pane-left {
   display: flex;
-  width: 274px;
-  flex: 0 0 274px;
+  width: 288px;
+  flex: 0 0 288px;
   flex-direction: column;
   min-height: 0;
   border-right: 1px solid var(--line);
@@ -2259,7 +2433,7 @@ function formatBytes(value: number): string {
 .new-ws-btn {
   display: flex;
   width: 100%;
-  height: 34px;
+  height: 38px;
   align-items: center;
   justify-content: center;
   gap: 7px;
@@ -2267,7 +2441,7 @@ function formatBytes(value: number): string {
   border-radius: 9px;
   background: var(--panel);
   color: var(--text);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   font-weight: 580;
   cursor: pointer;
   transition: background-color 140ms ease, border-color 140ms ease;
@@ -2280,13 +2454,13 @@ function formatBytes(value: number): string {
 
 .import-btn {
   width: 100%;
-  height: 30px;
+  height: 36px;
   padding: 0 10px;
   border: 1px dashed var(--amber-line);
   border-radius: 8px;
   background: var(--amber-soft);
   color: var(--amber);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   font-weight: 560;
   cursor: pointer;
   transition: filter 140ms ease;
@@ -2303,7 +2477,7 @@ function formatBytes(value: number): string {
 
 .import-feedback {
   margin: 0;
-  font-size: 11.5px;
+  font-size: var(--fs-micro);
   line-height: 1.45;
 }
 
@@ -2327,7 +2501,7 @@ function formatBytes(value: number): string {
 .ws-empty {
   padding: 28px 12px;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   text-align: center;
 }
 
@@ -2376,7 +2550,7 @@ function formatBytes(value: number): string {
 
 .ws-name {
   overflow: hidden;
-  font-size: 13px;
+  font-size: var(--fs-ui);
   font-weight: 580;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2385,7 +2559,7 @@ function formatBytes(value: number): string {
 .ws-category {
   overflow: hidden;
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: var(--fs-micro);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2402,7 +2576,7 @@ function formatBytes(value: number): string {
   border-radius: 5px;
   background: var(--inset);
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: var(--fs-micro);
 }
 
 .ws-count.indexing {
@@ -2455,7 +2629,7 @@ function formatBytes(value: number): string {
 .thread-loading {
   margin: 6px 8px;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--fs-micro);
 }
 
 .thread-item {
@@ -2469,7 +2643,7 @@ function formatBytes(value: number): string {
   border-radius: 7px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   text-align: left;
   cursor: pointer;
   transition: background-color 130ms ease, color 130ms ease;
@@ -2515,7 +2689,7 @@ function formatBytes(value: number): string {
 .thread-time {
   flex: 0 0 auto;
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: var(--fs-micro);
   white-space: nowrap;
 }
 
@@ -2533,7 +2707,7 @@ function formatBytes(value: number): string {
   align-items: center;
   justify-content: space-between;
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: var(--fs-micro);
   font-weight: 600;
 }
 
@@ -2560,7 +2734,7 @@ function formatBytes(value: number): string {
   justify-content: space-between;
   gap: 8px;
   color: var(--text);
-  font-size: 11.5px;
+  font-size: var(--fs-micro);
 }
 
 .usage-bar {
@@ -2583,17 +2757,17 @@ function formatBytes(value: number): string {
   flex-wrap: wrap;
   gap: 6px;
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: var(--fs-micro);
 }
 
 .usage-empty {
   margin: 0;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--fs-micro);
 }
 
-/* ======================== Center Pane ======================== */
-.pane-center {
+/* ======================== Center Video Stage ======================== */
+.pane-video-stage {
   display: flex;
   flex: 1;
   min-width: 0;
@@ -2604,14 +2778,203 @@ function formatBytes(value: number): string {
 
 .center-bar {
   display: flex;
-  min-height: 48px;
+  min-height: 52px;
   flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 6px 14px;
+  padding: 6px 16px;
   border-bottom: 1px solid var(--line);
   background: var(--bg);
+}
+
+.bar-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stage-ws-name {
+  overflow: hidden;
+  font-size: var(--fs-ui);
+  font-weight: 620;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stage-ws-count {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--inset);
+  color: var(--text-secondary);
+  font-size: var(--fs-micro);
+}
+
+.stage-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  gap: 16px;
+  overflow-y: auto;
+  padding: 18px 22px 24px;
+}
+
+.stage-empty-card {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 40px 20px;
+}
+
+.stage-empty-card h2 {
+  margin: 0;
+  font-size: var(--fs-title);
+  font-weight: 630;
+}
+
+.stage-video-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.stage-video-title-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.stage-video-title {
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--fs-title);
+  font-weight: 640;
+  letter-spacing: -0.02em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stage-video-clock {
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+}
+
+.ask-frame-btn {
+  display: inline-flex;
+  height: 40px;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 7px;
+  padding: 0 15px;
+  border: 1px solid var(--amber-line);
+  border-radius: 9px;
+  background: var(--amber);
+  color: #140e04;
+  font-size: var(--fs-meta);
+  font-weight: 650;
+  cursor: pointer;
+  transition: filter 140ms ease, transform 120ms ease;
+}
+
+.ask-frame-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.ask-frame-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.ask-frame-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.stage-player {
+  flex-shrink: 0;
+  width: 100%;
+  box-shadow: var(--shadow-card);
+}
+
+.stage-player .preview-video,
+.stage-player .preview-empty {
+  max-height: calc(100dvh - 280px);
+}
+
+.stage-media-section {
+  display: grid;
+  gap: 10px;
+}
+
+.stage-media-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* ======================== Resizable Divider ======================== */
+.pane-divider {
+  position: relative;
+  width: 8px;
+  flex: 0 0 8px;
+  cursor: col-resize;
+  background: transparent;
+  transition: background-color 140ms ease;
+}
+
+.pane-divider::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 2px;
+  height: 40px;
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+  background: var(--line-strong);
+  transition: background-color 140ms ease, height 140ms ease;
+}
+
+.pane-divider:hover::before,
+.agent-panes.resizing .pane-divider::before {
+  height: 72px;
+  background: var(--amber);
+}
+
+/* ======================== Right Study Side Panel ======================== */
+.pane-study-side {
+  display: flex;
+  width: var(--side-width, 460px);
+  flex: 0 0 var(--side-width, 460px);
+  min-width: 340px;
+  max-width: 680px;
+  min-height: 0;
+  flex-direction: column;
+  border-left: 1px solid var(--line);
+  background: var(--rail);
+}
+
+.side-bar-head {
+  display: flex;
+  min-height: 52px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--rail);
 }
 
 .center-bar-left,
@@ -2649,13 +3012,13 @@ function formatBytes(value: number): string {
 }
 
 .bar-text-btn {
-  height: 30px;
-  padding: 0 10px;
+  height: 36px;
+  padding: 0 11px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   font-weight: 550;
   white-space: nowrap;
   cursor: pointer;
@@ -2666,6 +3029,19 @@ function formatBytes(value: number): string {
   border-color: var(--line-strong);
   background: var(--hover);
   color: var(--text);
+}
+
+.workspace-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bar-text-btn.active {
+  border-color: var(--amber);
+  background: var(--hover);
+  color: var(--text);
+  font-weight: 620;
 }
 
 .mounted-strip {
@@ -2711,7 +3087,7 @@ function formatBytes(value: number): string {
   border: 0;
   background: transparent;
   color: var(--text);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   cursor: pointer;
 }
 
@@ -2727,7 +3103,7 @@ function formatBytes(value: number): string {
   align-items: center;
   padding: 1px 5px;
   border-radius: 4px;
-  font-size: 10.5px;
+  font-size: var(--fs-micro);
   font-weight: 560;
   white-space: nowrap;
 }
@@ -2775,13 +3151,13 @@ function formatBytes(value: number): string {
 }
 
 .chip-action {
-  height: 20px;
-  padding: 0 6px;
+  height: 26px;
+  padding: 0 8px;
   border: 1px solid var(--amber-line);
   border-radius: 5px;
   background: var(--amber-soft);
   color: var(--amber);
-  font-size: 10.5px;
+  font-size: var(--fs-micro);
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
@@ -2813,7 +3189,7 @@ function formatBytes(value: number): string {
   border-radius: 8px;
   background: transparent;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   cursor: pointer;
 }
 
@@ -2852,7 +3228,7 @@ function formatBytes(value: number): string {
   padding: 7px 9px;
   border-radius: 7px;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   transition: background-color 130ms ease, color 130ms ease;
 }
 
@@ -2870,7 +3246,7 @@ function formatBytes(value: number): string {
 .legacy-meta {
   flex: 0 0 auto;
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: var(--fs-micro);
 }
 
 /* Chat Feed */
@@ -2878,14 +3254,14 @@ function formatBytes(value: number): string {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 24px 24px 16px;
+  padding: 16px 16px 12px;
 }
 
 .chat-column {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  width: min(900px, 100%);
+  gap: 16px;
+  width: 100%;
   margin: 0 auto;
 }
 
@@ -2912,7 +3288,7 @@ function formatBytes(value: number): string {
 
 .chat-welcome h2 {
   margin: 0;
-  font-size: 20px;
+  font-size: var(--fs-title);
   font-weight: 630;
   letter-spacing: -0.025em;
 }
@@ -2921,7 +3297,7 @@ function formatBytes(value: number): string {
 .welcome-sub {
   margin-top: 8px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-meta);
 }
 
 .empty-actions {
@@ -2951,7 +3327,7 @@ function formatBytes(value: number): string {
   border-radius: 12px;
   background: var(--panel);
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--fs-ui);
   line-height: 1.45;
   text-align: left;
   cursor: pointer;
@@ -2983,7 +3359,7 @@ function formatBytes(value: number): string {
   border-radius: 13px 13px 4px 13px;
   background: var(--amber-soft);
   color: var(--text);
-  font-size: 13.5px;
+  font-size: var(--fs-ui);
   line-height: 1.6;
   white-space: pre-wrap;
 }
@@ -2995,7 +3371,7 @@ function formatBytes(value: number): string {
   border-radius: 5px;
   background: var(--panel);
   color: var(--amber);
-  font-size: 11.5px;
+  font-size: var(--fs-micro);
   font-weight: 580;
 }
 
@@ -3017,7 +3393,7 @@ function formatBytes(value: number): string {
   border-radius: 6px;
   background: var(--panel);
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--fs-micro);
 }
 
 .status-pill {
@@ -3028,7 +3404,7 @@ function formatBytes(value: number): string {
   border-radius: 999px;
   background: var(--amber-soft);
   color: var(--amber);
-  font-size: 11px;
+  font-size: var(--fs-micro);
   font-weight: 580;
 }
 
@@ -3064,18 +3440,18 @@ function formatBytes(value: number): string {
   border-radius: 999px;
   background: var(--amber-soft);
   color: var(--amber);
-  font-size: 11px;
+  font-size: var(--fs-micro);
   font-weight: 600;
 }
 
 .turn-action-btn {
-  height: 24px;
-  padding: 0 9px;
+  height: 30px;
+  padding: 0 10px;
   border: 1px solid var(--line);
   border-radius: 6px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: var(--fs-micro);
   cursor: pointer;
 }
 
@@ -3119,7 +3495,7 @@ function formatBytes(value: number): string {
 
 .tool-steps-summary {
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   font-weight: 560;
   cursor: pointer;
   user-select: none;
@@ -3139,7 +3515,7 @@ function formatBytes(value: number): string {
   flex-wrap: wrap;
   align-items: center;
   gap: 7px;
-  font-size: 12px;
+  font-size: var(--fs-meta);
   color: var(--text-secondary);
 }
 
@@ -3172,7 +3548,7 @@ function formatBytes(value: number): string {
 .step-meta {
   margin-left: auto;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-micro);
 }
 
 .report-running {
@@ -3181,7 +3557,7 @@ function formatBytes(value: number): string {
   gap: 10px;
   padding: 4px 2px;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--fs-ui);
 }
 
 .spinner {
@@ -3202,7 +3578,7 @@ function formatBytes(value: number): string {
 .answer-text {
   margin: 0;
   color: var(--text);
-  font-size: 13.8px;
+  font-size: var(--fs-body);
   line-height: 1.72;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -3214,7 +3590,7 @@ function formatBytes(value: number): string {
   border-radius: 9px;
   background: var(--error-soft);
   color: var(--error);
-  font-size: 13px;
+  font-size: var(--fs-ui);
 }
 
 .report-failed p {
@@ -3230,7 +3606,7 @@ function formatBytes(value: number): string {
 .citations-section h3 {
   margin: 0;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   font-weight: 620;
 }
 
@@ -3248,7 +3624,7 @@ function formatBytes(value: number): string {
   border-radius: 9px;
   background: var(--inset);
   color: var(--text-secondary);
-  font-size: 12.6px;
+  font-size: var(--fs-meta);
   line-height: 1.55;
   text-align: left;
   cursor: pointer;
@@ -3280,7 +3656,7 @@ function formatBytes(value: number): string {
   border-radius: 5px;
   background: var(--amber-soft);
   color: var(--amber);
-  font-size: 11px;
+  font-size: var(--fs-micro);
   font-weight: 600;
 }
 
@@ -3292,7 +3668,7 @@ function formatBytes(value: number): string {
 .citation-media {
   overflow: hidden;
   color: var(--text);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   font-weight: 560;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3301,7 +3677,7 @@ function formatBytes(value: number): string {
 .citation-tag {
   padding: 1px 6px;
   border-radius: 4px;
-  font-size: 10.5px;
+  font-size: var(--fs-micro);
   font-weight: 560;
 }
 
@@ -3322,18 +3698,19 @@ function formatBytes(value: number): string {
 
 .turn-usage {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-micro);
 }
 
 /* Composer */
 .composer-dock {
   flex-shrink: 0;
-  padding: 12px 24px 18px;
-  background: var(--bg);
+  padding: 10px 14px 14px;
+  background: var(--rail);
+  border-top: 1px solid var(--line);
 }
 
 .composer-box {
-  width: min(900px, 100%);
+  width: 100%;
   margin: 0 auto;
   padding: 10px 12px;
   border: 1px solid var(--line-strong);
@@ -3357,7 +3734,7 @@ function formatBytes(value: number): string {
   border: 0;
   background: transparent;
   color: var(--text);
-  font-size: 13.8px;
+  font-size: var(--fs-body);
   line-height: 1.55;
   resize: none;
   outline: none;
@@ -3387,9 +3764,9 @@ function formatBytes(value: number): string {
 }
 
 .send-btn {
-  min-height: 32px;
-  padding: 0 15px;
-  font-size: 12.5px;
+  min-height: 38px;
+  padding: 0 16px;
+  font-size: var(--fs-meta);
 }
 
 /* ======================== Right Pane ======================== */
@@ -3416,7 +3793,7 @@ function formatBytes(value: number): string {
 
 .right-title {
   overflow: hidden;
-  font-size: 13px;
+  font-size: var(--fs-ui);
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3425,7 +3802,7 @@ function formatBytes(value: number): string {
 .right-dur {
   flex: 0 0 auto;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--fs-micro);
 }
 
 .right-body {
@@ -3458,7 +3835,7 @@ function formatBytes(value: number): string {
   place-items: center;
   padding: 12px;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   text-align: center;
 }
 
@@ -3472,7 +3849,7 @@ function formatBytes(value: number): string {
   align-items: center;
   justify-content: space-between;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   font-weight: 600;
 }
 
@@ -3482,7 +3859,7 @@ function formatBytes(value: number): string {
   border-radius: 5px;
   background: transparent;
   color: var(--amber);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   cursor: pointer;
 }
 
@@ -3493,7 +3870,7 @@ function formatBytes(value: number): string {
 .right-empty {
   margin: 8px 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-meta);
 }
 
 .right-media-list {
@@ -3544,7 +3921,7 @@ function formatBytes(value: number): string {
 
 .right-media-name {
   overflow: hidden;
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   font-weight: 560;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3553,7 +3930,7 @@ function formatBytes(value: number): string {
 .right-media-meta {
   flex: 0 0 auto;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-micro);
 }
 
 .right-media-badges {
@@ -3565,13 +3942,13 @@ function formatBytes(value: number): string {
 
 .right-chunk-count {
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: var(--fs-micro);
 }
 
 .right-media-err {
   margin: 0;
   color: var(--error);
-  font-size: 11.5px;
+  font-size: var(--fs-micro);
   line-height: 1.4;
 }
 
@@ -3583,13 +3960,13 @@ function formatBytes(value: number): string {
 }
 
 .right-op-btn {
-  height: 24px;
-  padding: 0 9px;
+  height: 30px;
+  padding: 0 10px;
   border: 1px solid var(--line);
   border-radius: 6px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--fs-micro);
   cursor: pointer;
 }
 
@@ -3605,7 +3982,7 @@ function formatBytes(value: number): string {
 
 .right-op-status {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-micro);
 }
 
 /* ======================== Modal ======================== */
@@ -3641,7 +4018,7 @@ function formatBytes(value: number): string {
 
 .ws-modal-head h2 {
   margin: 0;
-  font-size: 16.5px;
+  font-size: var(--fs-card-title);
   font-weight: 620;
 }
 
@@ -3664,20 +4041,20 @@ function formatBytes(value: number): string {
 
 .ws-modal-field label {
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   font-weight: 550;
 }
 
 .ws-modal-field input,
 .picker-search {
   width: 100%;
-  height: 36px;
-  padding: 0 11px;
+  height: 40px;
+  padding: 0 12px;
   border: 1px solid var(--line-strong);
   border-radius: 9px;
   background: var(--inset);
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--fs-ui);
 }
 
 .ws-modal-field input:focus,
@@ -3696,7 +4073,7 @@ function formatBytes(value: number): string {
   align-items: center;
   justify-content: space-between;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   font-weight: 560;
 }
 
@@ -3720,13 +4097,13 @@ function formatBytes(value: number): string {
   padding: 5px 8px;
   border-radius: 7px;
   background: var(--panel);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
 }
 
 .order-num {
   width: 18px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-micro);
 }
 
 .order-name {
@@ -3743,14 +4120,14 @@ function formatBytes(value: number): string {
 }
 
 .order-btn {
-  width: 22px;
-  height: 22px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: 1px solid var(--line);
   border-radius: 5px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--fs-micro);
   cursor: pointer;
 }
 
@@ -3790,7 +4167,7 @@ function formatBytes(value: number): string {
 .picker-count {
   flex: 0 0 auto;
   color: var(--amber);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   font-weight: 600;
 }
 
@@ -3817,7 +4194,7 @@ function formatBytes(value: number): string {
   border-radius: 8px;
   background: var(--panel);
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--fs-ui);
   text-align: left;
   cursor: pointer;
   transition: all 130ms ease;
@@ -3860,13 +4237,13 @@ function formatBytes(value: number): string {
 .picker-row-meta {
   flex: 0 0 auto;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-micro);
 }
 
 .picker-empty {
   padding: 18px;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   text-align: center;
 }
 
@@ -3898,15 +4275,16 @@ function formatBytes(value: number): string {
 }
 
 @media (max-width: 1180px) {
-  .pane-right {
-    width: 300px;
-    flex-basis: 300px;
+  .pane-study-side {
+    min-width: 320px;
   }
 }
 
 @media (max-width: 960px) {
   .agent-panes {
     position: relative;
+    flex-direction: column;
+    overflow-y: auto;
   }
 
   .pane-left {
@@ -3916,17 +4294,36 @@ function formatBytes(value: number): string {
     box-shadow: var(--shadow-popover);
   }
 
-  .pane-right {
-    position: absolute;
-    z-index: 25;
-    inset: 0 0 0 auto;
-    width: min(360px, 92vw);
-    flex-basis: auto;
-    box-shadow: var(--shadow-popover);
+  .pane-video-stage {
+    flex: 0 0 auto;
+  }
+
+  .stage-body {
+    overflow-y: visible;
+    padding: 14px;
+  }
+
+  .stage-player .preview-video,
+  .stage-player .preview-empty {
+    max-height: 55vh;
+  }
+
+  .pane-divider {
+    display: none;
+  }
+
+  .pane-study-side {
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    flex: 1 0 auto;
+    border-left: none;
+    border-top: 1px solid var(--line);
   }
 
   .chat-feed {
-    padding: 16px 14px 12px;
+    padding: 14px;
+    overflow-y: visible;
   }
 
   .composer-dock {

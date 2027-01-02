@@ -25,6 +25,7 @@ const filters: { value: Filter; label: string }[] = [
   { value: 'NARRATION_MP4', label: 'AI 解说' },
   { value: 'SUBTITLE', label: '字幕包' },
   { value: 'AUDIO_MP3', label: '通勤听背' },
+  { value: 'STUDY_NOTE_MD', label: '课程笔记' },
 ]
 
 const route = useRoute()
@@ -280,6 +281,7 @@ function sourceLabel(item: Artifact) {
   if (item.sourceType === 'HIGHLIGHT_EXPORT') return '高光导出'
   if (item.sourceType === 'NARRATION_RENDER') return '解说合成'
   if (item.sourceType === 'STUDY_AUDIO') return '课程听背'
+  if (item.sourceType === 'STUDY_NOTE') return '课程笔记'
   return item.sourceType
 }
 
@@ -503,7 +505,7 @@ function formatTime(value: string) {
   border-radius: 6px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   font-weight: 540;
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease;
@@ -532,7 +534,7 @@ function formatTime(value: string) {
 .empty-text {
   margin: 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-ui);
 }
 
 .empty-icon {
@@ -548,7 +550,7 @@ function formatTime(value: string) {
 
 .artifacts-empty h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--fs-card-title);
   font-weight: 600;
 }
 
@@ -578,13 +580,13 @@ function formatTime(value: string) {
   border-bottom: 1px solid var(--line);
   background: var(--inset);
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--fs-micro);
 }
 
 .artifact-row {
   border-bottom: 1px solid var(--line);
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
 }
 
 .artifact-row:last-of-type {
@@ -623,13 +625,13 @@ function formatTime(value: string) {
 
 .artifact-file-text span {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-micro);
 }
 
 .artifact-source {
   overflow: hidden;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--fs-micro);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -637,7 +639,7 @@ function formatTime(value: string) {
 .artifact-size,
 .artifact-time {
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--fs-micro);
 }
 
 .artifact-actions {
@@ -649,7 +651,7 @@ function formatTime(value: string) {
 .artifact-btn {
   min-height: 28px;
   padding: 0 10px;
-  font-size: 12px;
+  font-size: var(--fs-meta);
 }
 
 .artifact-delete {
@@ -659,7 +661,7 @@ function formatTime(value: string) {
   border-radius: 7px;
   background: transparent;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   cursor: pointer;
 }
 
@@ -677,7 +679,7 @@ function formatTime(value: string) {
   padding: 12px 14px;
   border-top: 1px solid var(--line);
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-meta);
 }
 
 .publish-panel {
@@ -699,7 +701,7 @@ function formatTime(value: string) {
   border: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 18px;
+  font-size: var(--fs-title);
   line-height: 1;
   cursor: pointer;
 }
@@ -711,7 +713,7 @@ function formatTime(value: string) {
 .publish-meta {
   margin: 0;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--fs-micro);
 }
 
 .publish-target-row {
@@ -729,7 +731,7 @@ function formatTime(value: string) {
   border-radius: 7px;
   background: var(--panel);
   color: var(--text);
-  font-size: 12px;
+  font-size: var(--fs-meta);
 }
 
 .publish-batch {
@@ -752,7 +754,7 @@ function formatTime(value: string) {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--fs-meta);
 }
 
 .publish-item-name {
@@ -769,7 +771,7 @@ function formatTime(value: string) {
   border-radius: 999px;
   background: var(--inset);
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-micro);
 }
 
 .publish-item-status.sent {
@@ -790,7 +792,7 @@ function formatTime(value: string) {
 .publish-item-error {
   flex: 1 0 100%;
   color: var(--error);
-  font-size: 11px;
+  font-size: var(--fs-micro);
 }
 
 .publish-actions {

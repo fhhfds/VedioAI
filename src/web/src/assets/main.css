@@ -42,8 +42,19 @@
 
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
 
+  --font-sans: "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", "Consolas", ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+
+  --fs-micro: 13px;
+  --fs-meta: 14px;
+  --fs-ui: 15.5px;
+  --fs-body: 17.5px;
+  --fs-card-title: 19px;
+  --fs-title: 21px;
+  --fs-display: clamp(24px, 2.8vw, 28px);
+
   color-scheme: dark;
-  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-family: var(--font-sans);
   color: var(--text);
   background: var(--bg);
   font-synthesis: none;
@@ -105,7 +116,9 @@ body {
   min-height: 100vh;
   background: var(--bg);
   color: var(--text);
-  font-size: 14px;
+  font-family: var(--font-sans);
+  font-size: var(--fs-body);
+  line-height: 1.65;
   transition: background-color 220ms ease, color 220ms ease;
 }
 
@@ -145,7 +158,7 @@ textarea {
 }
 
 .mono {
-  font-family: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 
@@ -166,7 +179,7 @@ textarea {
 .eyebrow {
   margin: 0 0 6px;
   color: var(--amber);
-  font-size: 11px;
+  font-size: var(--fs-micro);
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -174,7 +187,7 @@ textarea {
 
 h1 {
   margin: 0;
-  font-size: clamp(22px, 2.8vw, 26px);
+  font-size: var(--fs-display);
   font-weight: 650;
   letter-spacing: -0.03em;
   line-height: 1.2;
@@ -183,7 +196,7 @@ h1 {
 .lead {
   margin: 6px 0 0;
   color: var(--text-secondary);
-  font-size: 13.5px;
+  font-size: var(--fs-ui);
   line-height: 1.6;
 }
 
@@ -204,7 +217,7 @@ h1 {
 
 .card h2 {
   margin: 0 0 8px;
-  font-size: 15px;
+  font-size: var(--fs-card-title);
   font-weight: 620;
   letter-spacing: -0.01em;
 }
@@ -226,13 +239,13 @@ h1 {
   align-items: center;
   justify-content: center;
   gap: 7px;
-  min-height: 36px;
-  padding: 0 16px;
+  min-height: 40px;
+  padding: 0 18px;
   border: 1px solid transparent;
   border-radius: 9px;
   background: var(--cta-bg);
   color: var(--cta-ink);
-  font-size: 13px;
+  font-size: var(--fs-ui);
   font-weight: 620;
   cursor: pointer;
   transition: background-color 150ms ease, transform 120ms ease, opacity 150ms ease;
@@ -256,13 +269,13 @@ h1 {
   align-items: center;
   justify-content: center;
   gap: 7px;
-  min-height: 36px;
-  padding: 0 13px;
+  min-height: 40px;
+  padding: 0 15px;
   border: 1px solid var(--line);
   border-radius: 9px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--fs-ui);
   font-weight: 550;
   cursor: pointer;
   transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, transform 120ms ease;
@@ -288,13 +301,13 @@ h1 {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 34px;
-  padding: 0 13px;
+  min-height: 38px;
+  padding: 0 14px;
   border: 1px solid var(--error-line);
   border-radius: 9px;
   background: var(--error-soft);
   color: var(--error);
-  font-size: 13px;
+  font-size: var(--fs-ui);
   font-weight: 580;
   cursor: pointer;
   transition: background-color 150ms ease, border-color 150ms ease, transform 120ms ease;
@@ -332,7 +345,7 @@ h1 {
 
 .note {
   margin: 12px 0 0;
-  font-size: 13px;
+  font-size: var(--fs-ui);
   line-height: 1.6;
   color: var(--muted);
 }

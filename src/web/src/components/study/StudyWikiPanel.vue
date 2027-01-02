@@ -1,14 +1,28 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { AuthApiError } from '@/api/auth'
-import type { StudyCitation } from '@/api/study'
+import type { StudyCitation, StudyWorkspaceMember } from '@/api/study'
+import {
+  acceptExtractCandidate, addCardRelation, createExtractJob, deleteCardRelation,
+  fetchCardRelations, fetchExtractDetail, fetchExtractJobs, ignoreExtractCandidate, mergeExtractCandidate,
+  type CardRelation, type CardRelationType, type ExtractCandidate, type ExtractJob,
+} from '@/api/study4b'
 import { audioJob, audioJobs, audioPlayback, createAudioJob, createWikiCard, deleteWikiCard,
   editAudioScript, editWikiCard, renderAudioJob, wikiCard, wikiCards,
   type AudioJob, type WikiCard, type WikiKind, type WikiText } from '@/api/wiki'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import type { NoteSeed } from '@/components/study/StudyNotesPanel.vue'
 
-const props = defineProps<{ workspaceId: string; seed?: { turnId: string; question: string; answer: string; citations: StudyCitation[] } }>()
-const emit = defineEmits<{ seek: [citation: StudyCitation]; seedUsed: [] }>()
+const props = defineProps<{
+  workspaceId: string
+  members: StudyWorkspaceMember[]
+  seed?: { turnId: string; question: string; answer: string; citations: StudyCitation[] }
+}>()
+const emit = defineEmits<{ seek: [citation: StudyCitation]; seedUsed: []; addToNotes: [seed: NoteSeed] }>()
+const relationLabels: Record<CardRelationType, string> = { RELATED: '相关', PREREQUISITE: '前置', CONTRASTS: '对比' }
+const extractLabels: Record<ExtractJob['status'], string> = {
+  QUEUED: '排队中', RUNNING: '抽取中', COMPLETED: '已完成', FAILED: '失败', UNKNOWN: '待核对',
+}
 const kinds: Record<WikiKind, string> = { CONCEPT: '概念', FORMULA: '公式', PITFALL: '易错点', EXAMPLE: '例题' }
 const jobLabels: Record<AudioJob['status'], string> = { SCRIPT_QUEUED: '脚本排队', SCRIPT_RUNNING: '正在写脚本',
   DRAFT: '待确认脚本', RENDER_QUEUED: '音频排队', RENDER_RUNNING: '正在合成', COMPLETED: '可以播放',
@@ -31,9 +45,21 @@ const error = ref('')
 const deleteTarget = ref<WikiCard>()
 const conflictVersion = ref<number>()
 const draft = ref<{ text: WikiText; turnId?: string; cardId?: string; version?: number; anchors: StudyCitation[]; selected: string[] }>()
+const extractMediaId = ref('')
+const extractJobs = ref<ExtractJob[]>([])
+const activeExtractJob = ref<ExtractJob>()
+const candidates = ref<ExtractCandidate[]>([])
+const mergeTargets = ref<Record<string, string>>({})
+const mergeAppend = ref<Record<string, boolean>>({})
+const mergeConflict = ref<{ candidateId: string; targetCardId: string; version: number }>()
+const relationsByCard = ref<Record<string, CardRelation[]>>({})
+const relTargetByCard = ref<Record<string, string>>({})
+const relTypeByCard = ref<Record<string, CardRelationType>>({})
+const readyMembers = computed(() => props.members.filter(m => m.indexStatus === 'READY'))
 const working = computed(() => !!activeJob.value && activeJob.value.status.endsWith('_QUEUED')
   || !!activeJob.value && activeJob.value.status.endsWith('_RUNNING'))
 let timer: ReturnType<typeof setTimeout> | undefined
+let extractTimer: ReturnType<typeof setTimeout> | undefined
 let closed = false
 
 function showError(cause: unknown) {
@@ -45,14 +71,134 @@ function showError(cause: unknown) {
 async function refresh() {
   fetching.value = true
   try {
-    const [cardList, jobList] = await Promise.all([wikiCards(props.workspaceId), audioJobs(props.workspaceId)])
+    const [cardList, jobList, extList] = await Promise.all([
+      wikiCards(props.workspaceId), audioJobs(props.workspaceId), fetchExtractJobs(props.workspaceId),
+    ])
     cards.value = cardList.items
     jobs.value = jobList.items
+    extractJobs.value = extList.items
     if (!activeJob.value && jobs.value[0]) pickJob(jobs.value[0])
+    if (!extractMediaId.value && readyMembers.value[0]) extractMediaId.value = readyMembers.value[0].mediaId
+    if (!activeExtractJob.value && extList.items[0]) await selectExtractJob(extList.items[0].jobId)
   } catch (cause) {
     showError(cause)
   } finally {
     fetching.value = false
+  }
+}
+
+async function selectExtractJob(jobId: string) {
+  const detail = await fetchExtractDetail(jobId)
+  activeExtractJob.value = detail.job
+  candidates.value = detail.candidates
+  extractJobs.value = [detail.job, ...extractJobs.value.filter(j => j.jobId !== detail.job.jobId)]
+  scheduleExtractPoll()
+}
+
+function scheduleExtractPoll() {
+  clearTimeout(extractTimer)
+  const current = activeExtractJob.value
+  if (!current || (current.status !== 'QUEUED' && current.status !== 'RUNNING') || closed) return
+  extractTimer = setTimeout(async () => {
+    try {
+      await selectExtractJob(current.jobId)
+    } catch {
+      if (!closed) scheduleExtractPoll()
+    }
+  }, 2200)
+}
+
+async function startExtract() {
+  if (!extractMediaId.value) return
+  await action(async () => {
+    const job = await createExtractJob(props.workspaceId, extractMediaId.value)
+    await selectExtractJob(job.jobId)
+  })
+}
+
+async function acceptCandidate(cand: ExtractCandidate) {
+  await action(async () => {
+    const saved = await acceptExtractCandidate(cand.candidateId, {
+      kind: cand.kind, title: cand.title, body: cand.body,
+    })
+    cards.value = [saved, ...cards.value.filter(c => c.cardId !== saved.cardId)]
+    if (activeExtractJob.value) await selectExtractJob(activeExtractJob.value.jobId)
+  })
+}
+
+async function mergeCandidate(cand: ExtractCandidate, overrideVersion?: number) {
+  const targetId = mergeTargets.value[cand.candidateId]
+  const target = cards.value.find(c => c.cardId === targetId)
+  if (!target) { error.value = '请选择目标卡片'; return }
+  mergeConflict.value = undefined
+  busy.value = true
+  error.value = ''
+  try {
+    const merged = await mergeExtractCandidate(cand.candidateId, {
+      targetCardId: target.cardId,
+      expectedVersion: overrideVersion ?? target.version,
+      appendBody: mergeAppend.value[cand.candidateId] ? cand.body : undefined,
+    })
+    cards.value = [merged, ...cards.value.filter(c => c.cardId !== merged.cardId)]
+    if (activeExtractJob.value) await selectExtractJob(activeExtractJob.value.jobId)
+  } catch (cause) {
+    showError(cause)
+    const latest = cause instanceof AuthApiError ? cause.details?.latestVersion : undefined
+    if (typeof latest === 'number') {
+      mergeConflict.value = { candidateId: cand.candidateId, targetCardId: target.cardId, version: latest }
+    }
+  } finally {
+    busy.value = false
+  }
+}
+
+async function ignoreCandidate(cand: ExtractCandidate) {
+  await action(async () => {
+    await ignoreExtractCandidate(cand.candidateId)
+    if (activeExtractJob.value) await selectExtractJob(activeExtractJob.value.jobId)
+  })
+}
+
+async function loadRelations(cardId: string) {
+  try {
+    const res = await fetchCardRelations(cardId)
+    relationsByCard.value[cardId] = res.items
+  } catch (cause) {
+    showError(cause)
+  }
+}
+
+async function linkCard(sourceCardId: string) {
+  const targetId = relTargetByCard.value[sourceCardId]
+  const type = relTypeByCard.value[sourceCardId] ?? 'RELATED'
+  if (!targetId) return
+  await action(async () => {
+    const res = await addCardRelation(sourceCardId, targetId, type)
+    relationsByCard.value[sourceCardId] = res.items
+    relTargetByCard.value[sourceCardId] = ''
+  })
+}
+
+async function unlinkCard(cardId: string, rel: CardRelation) {
+  await action(async () => {
+    const src = rel.direction === 'OUT' ? cardId : rel.cardId
+    const tgt = rel.direction === 'OUT' ? rel.cardId : cardId
+    await deleteCardRelation(src, tgt, rel.relationType)
+    const res = await fetchCardRelations(cardId)
+    relationsByCard.value[cardId] = res.items
+  })
+}
+
+function sendCardToNotes(card: WikiCard) {
+  emit('addToNotes', { title: card.title, excerpt: `## ${card.title}\n${card.body}`, cardId: card.cardId })
+}
+
+function jumpToCard(cardId: string) {
+  const el = document.getElementById(`wiki-card-${cardId}`)
+  if (el) {
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    const details = el.querySelector('details')
+    if (details) details.open = true
   }
 }
 
@@ -66,7 +212,7 @@ onMounted(() => {
   }
   void refresh()
 })
-onUnmounted(() => { closed = true; clearTimeout(timer) })
+onUnmounted(() => { closed = true; clearTimeout(timer); clearTimeout(extractTimer) })
 
 async function action(fn: () => Promise<void>) {
   if (busy.value) return
@@ -209,12 +355,12 @@ function time(ms: number) {
       <p v-if="fetching">正在加载…</p>
       <p v-else-if="!cards.length">从带引用的回答保存第一张卡片。</p>
       <ul v-else class="cards">
-        <li v-for="card in cards" :key="card.cardId">
+        <li v-for="card in cards" :id="`wiki-card-${card.cardId}`" :key="card.cardId">
           <header>
             <label><input v-model="selected" :value="card.cardId" type="checkbox" :disabled="selected.length >= 12 && !selected.includes(card.cardId)"> {{ card.title }}</label>
             <span>{{ kinds[card.kind] }}</span>
           </header>
-          <details>
+          <details @toggle="($event.target as HTMLDetailsElement).open && loadRelations(card.cardId)">
             <summary>正文与来源</summary>
             <p class="body-text">{{ card.body }}</p>
             <div class="actions">
@@ -223,10 +369,85 @@ function time(ms: number) {
                 {{ time(anchor.focus?.startMs ?? anchor.startMs) }} · {{ anchor.mediaTitle }}{{ anchor.clickable ? '' : ' · 来源不可用' }}
               </button>
             </div>
+            <div class="relations">
+              <div v-if="(relationsByCard[card.cardId] || []).length" class="actions">
+                <span v-for="rel in relationsByCard[card.cardId]" :key="rel.direction + rel.relationType + rel.cardId" class="rel-chip">
+                  <button type="button" class="wiki-btn" @click="jumpToCard(rel.cardId)">
+                    {{ rel.direction === 'OUT' ? '→' : '←' }} {{ relationLabels[rel.relationType] }} · {{ rel.title }}
+                  </button>
+                  <button type="button" class="wiki-btn" :disabled="busy" aria-label="移除关联" @click="unlinkCard(card.cardId, rel)">×</button>
+                </span>
+              </div>
+              <div v-if="cards.length > 1" class="actions">
+                <select v-model="relTypeByCard[card.cardId]" class="mini-select" aria-label="关联类型">
+                  <option value="RELATED">相关</option>
+                  <option value="PREREQUISITE">前置</option>
+                  <option value="CONTRASTS">对比</option>
+                </select>
+                <select v-model="relTargetByCard[card.cardId]" class="mini-select" aria-label="关联卡片">
+                  <option value="">选择关联卡片</option>
+                  <option v-for="other in cards.filter(c => c.cardId !== card.cardId)" :key="other.cardId" :value="other.cardId">{{ other.title }}</option>
+                </select>
+                <button type="button" class="wiki-btn" :disabled="busy || !relTargetByCard[card.cardId]" @click="linkCard(card.cardId)">建立关联</button>
+              </div>
+            </div>
           </details>
           <div class="actions">
+            <button class="wiki-btn" type="button" :disabled="busy" @click="sendCardToNotes(card)">加入笔记</button>
             <button class="wiki-btn" type="button" :disabled="busy" @click="beginEdit(card)">编辑</button>
             <button class="wiki-btn" type="button" :disabled="busy" @click="deleteTarget = card">删除</button>
+          </div>
+        </li>
+      </ul>
+    </section>
+
+    <section class="wiki-section">
+      <h3>候选卡片抽取</h3>
+      <div class="fields">
+        <label>来源视频
+          <select v-model="extractMediaId">
+            <option v-if="!readyMembers.length" value="">暂无已索引视频</option>
+            <option v-for="member in readyMembers" :key="member.mediaId" :value="member.mediaId">{{ member.displayName }}</option>
+          </select>
+        </label>
+        <button class="wiki-btn" type="button" :disabled="busy || !extractMediaId" @click="startExtract">发起抽取</button>
+      </div>
+      <label v-if="extractJobs.length">抽取任务
+        <select :value="activeExtractJob?.jobId" @change="selectExtractJob(($event.target as HTMLSelectElement).value)">
+          <option v-for="ej in extractJobs" :key="ej.jobId" :value="ej.jobId">
+            {{ ej.mediaTitle }} · {{ extractLabels[ej.status] }}（{{ ej.pendingCount }}/{{ ej.candidateCount }}）
+          </option>
+        </select>
+      </label>
+      <p v-if="activeExtractJob" role="status">
+        {{ extractLabels[activeExtractJob.status] }}<template v-if="activeExtractJob.failureCode"> · {{ activeExtractJob.failureCode }}</template>
+      </p>
+      <ul v-if="candidates.length" class="cards">
+        <li v-for="cand in candidates" :key="cand.candidateId">
+          <header>
+            <strong>{{ cand.title }}</strong>
+            <span>{{ kinds[cand.kind] }} · {{ cand.status === 'PENDING' ? '待确认' : cand.status === 'SAVED' ? '已保存' : cand.status === 'MERGED' ? '已合并' : '已忽略' }}</span>
+          </header>
+          <p class="body-text">{{ cand.body }}</p>
+          <div class="actions">
+            <button v-for="anchor in cand.anchors" :key="anchor.citationId" type="button" class="wiki-btn"
+              :disabled="!anchor.clickable" @click="emit('seek', anchor)">
+              {{ time(anchor.startMs) }} · {{ anchor.mediaTitle }}{{ anchor.clickable ? '' : ' · 来源不可用' }}
+            </button>
+          </div>
+          <div v-if="cand.status === 'PENDING'" class="actions">
+            <button class="primary" type="button" :disabled="busy" @click="acceptCandidate(cand)">保存为新卡</button>
+            <template v-if="cards.length">
+              <select v-model="mergeTargets[cand.candidateId]" class="mini-select" aria-label="目标卡片">
+                <option value="">选择合并卡片</option>
+                <option v-for="target in cards" :key="target.cardId" :value="target.cardId">{{ target.title }}</option>
+              </select>
+              <label class="inline-check"><input v-model="mergeAppend[cand.candidateId]" type="checkbox"> 追加正文</label>
+              <button class="wiki-btn" type="button" :disabled="busy || !mergeTargets[cand.candidateId]" @click="mergeCandidate(cand)">合并出处</button>
+              <button v-if="mergeConflict?.candidateId === cand.candidateId" class="wiki-btn" type="button"
+                @click="mergeCandidate(cand, mergeConflict.version)">按 v{{ mergeConflict.version }} 重试合并</button>
+            </template>
+            <button class="wiki-btn" type="button" :disabled="busy" @click="ignoreCandidate(cand)">忽略</button>
           </div>
         </li>
       </ul>
@@ -263,24 +484,29 @@ function time(ms: number) {
 </template>
 
 <style scoped>
-.wiki-panel { display: grid; gap: 14px; padding: 20px; color: var(--text); }
+.wiki-panel { display: grid; gap: 14px; padding: 16px; color: var(--text); font-size: var(--fs-body); line-height: 1.72; }
 .wiki-section { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
 h3, p { margin: 0; }
+h3 { font-size: var(--fs-card-title); }
 .fields, .actions, .cards header { display: flex; gap: 8px; flex-wrap: wrap; }
 .fields > label { flex: 1 1 150px; }
-label { display: grid; gap: 4px; }
-label > input:not([type=checkbox]), textarea, select { width: 100%; padding: 7px; border: 1px solid var(--line); border-radius: 5px; color: inherit; background: var(--surface); }
-textarea { resize: vertical; }
-.anchors { display: grid; gap: 6px; border: 1px solid var(--line); border-radius: 6px; }
-.anchors label { display: flex; gap: 6px; }
-small { display: block; color: var(--text-secondary); }
+label { display: grid; gap: 5px; font-size: var(--fs-meta); }
+label > input:not([type=checkbox]), textarea, select { width: 100%; padding: 8px 9px; border: 1px solid var(--line); border-radius: 6px; color: inherit; background: var(--surface); font-size: var(--fs-ui); }
+textarea { resize: vertical; font-size: var(--fs-body); line-height: 1.65; }
+.anchors { display: grid; gap: 6px; border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+.anchors label { display: flex; gap: 6px; font-size: var(--fs-ui); }
+small { display: block; color: var(--text-secondary); font-size: var(--fs-meta); }
 .cards { margin: 0; padding: 0; list-style: none; }
-.cards li { display: grid; gap: 8px; padding: 12px 0; border-top: 1px solid var(--line); }
+.cards li { display: grid; gap: 8px; padding: 14px 0; border-top: 1px solid var(--line); }
 .cards header { justify-content: space-between; }
-.cards header label { display: inline-flex; align-items: center; font-weight: 600; }
-.body-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; }
-.wiki-btn { padding: 5px 9px; border: 1px solid var(--line); border-radius: 5px; color: inherit; background: transparent; cursor: pointer; }
+.cards header label { display: inline-flex; align-items: center; font-weight: 600; font-size: var(--fs-ui); }
+.body-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; font-size: var(--fs-body); line-height: 1.72; }
+.wiki-btn { padding: 6px 11px; border: 1px solid var(--line); border-radius: 6px; color: inherit; background: transparent; cursor: pointer; font-size: var(--fs-meta); }
 .wiki-btn:disabled { opacity: .55; cursor: default; }
-.notice { color: var(--danger, #b32323); }
+.notice { color: var(--danger, #b32323); font-size: var(--fs-meta); }
+.relations { display: grid; gap: 6px; margin-top: 8px; }
+.rel-chip { display: inline-flex; gap: 2px; }
+.mini-select { width: auto; min-width: 120px; padding: 5px 7px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: inherit; font-size: var(--fs-meta); }
+.inline-check { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-meta); }
 audio { max-width: 100%; }
 </style>

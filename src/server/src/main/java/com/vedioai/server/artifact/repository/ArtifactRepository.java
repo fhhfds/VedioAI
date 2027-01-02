@@ -50,6 +50,15 @@ public class ArtifactRepository {
                 """, String.class, ownerId, sourceUid);
     }
 
+    public String registerCourseNote(String ownerId, long workspaceId, String sourceUid, String objectKey,
+            String fileName, long sizeBytes, Timestamp retainUntil) {
+        insert(ownerId, null, workspaceId, "STUDY_NOTE_MD", "STUDY_NOTE", sourceUid,
+                objectKey, "text/markdown; charset=utf-8", fileName, sizeBytes, retainUntil);
+        return jdbcTemplate.queryForObject("""
+                SELECT artifact_uid FROM artifact WHERE owner_id = ? AND source_type = 'STUDY_NOTE' AND source_uid = ?
+                """, String.class, ownerId, sourceUid);
+    }
+
     private void insert(String ownerId, Long mediaId, Long workspaceId, String kind, String sourceType, String sourceUid,
             String objectKey, String contentType, String fileName, long sizeBytes, Timestamp retainUntil) {
 

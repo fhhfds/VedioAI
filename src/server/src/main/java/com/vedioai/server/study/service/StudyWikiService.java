@@ -20,11 +20,12 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class StudyWikiService {
     private static final Set<String> KINDS = Set.of("CONCEPT", "FORMULA", "PITFALL", "EXAMPLE");
+    private static final Set<String> RELATION_TYPES = Set.of("RELATED", "PREREQUISITE", "CONTRASTS");
     private static final String CARD_QUERY = """
             SELECT c.id, c.card_uid, c.workspace_id, w.workspace_uid, c.kind, c.title,
                    c.body, c.version, c.manually_edited, c.updated_at, t.turn_uid
             FROM wiki_card c JOIN study_workspace w ON w.id = c.workspace_id
-            JOIN study_turn t ON t.id = c.turn_id
+            LEFT JOIN study_turn t ON t.id = c.turn_id
             WHERE c.owner_id = ? AND w.owner_id = c.owner_id AND w.archived_at IS NULL
             """;
 
@@ -106,6 +107,122 @@ public class StudyWikiService {
         }
     }
 
+    @Transactional
+    public Card createFromExtract(String owner, long workspaceId, long sourceMediaId,
+            String kind, String title, String body, List<CitationView> anchors) {
+        validate(kind, title, body);
+        if (anchors.isEmpty()) throw invalid("候选卡片缺少有效出处");
+        String uid = "card_" + UUID.randomUUID().toString().replace("-", "");
+        db.update("""
+                INSERT INTO wiki_card (card_uid, workspace_id, owner_id, turn_id, source_media_id, kind, title, body)
+                VALUES (?, ?, ?, NULL, ?, ?, ?, ?)
+                """, uid, workspaceId, owner, sourceMediaId, kind, title.strip(), body.strip());
+        CardRow inserted = find(owner, uid);
+        int order = 0;
+        for (CitationView citation : anchors) {
+            String key = anchorKey(citation);
+            int added = db.update("""
+                    INSERT IGNORE INTO wiki_card_anchor (card_id, evidence_id, media_id, sort_order, citation_json)
+                    SELECT ?, ?, m.id, ?, ? FROM media m
+                    JOIN study_workspace_media wm ON wm.media_id = m.id AND wm.workspace_id = ?
+                    WHERE m.owner_id = ? AND m.media_uid = ? AND m.deleted_at IS NULL
+                    """, inserted.id(), key, order++, encode(citation), workspaceId, owner, citation.mediaId());
+            if (added != 1) throw invalid("引用素材已不可用");
+        }
+        return card(owner, inserted);
+    }
+
+    @Transactional
+    public Card mergeAnchors(String owner, String targetCardUid, long expectedVersion,
+            String appendBody, List<CitationView> anchors) {
+        CardRow target = find(owner, targetCardUid);
+        activeWorkspace(owner, target.workspaceUid(), true);
+        String nextBody = target.body();
+        boolean bodyChanged = appendBody != null && !appendBody.isBlank();
+        if (bodyChanged) {
+            nextBody = (target.body().stripTrailing() + "\n\n" + appendBody.strip());
+            if (nextBody.length() > 6000) throw invalid("合并后正文超过 6000 字");
+        }
+        int updated = db.update("""
+                UPDATE wiki_card SET body = ?, version = version + 1
+                WHERE id = ? AND version = ?
+                """, nextBody, target.id(), expectedVersion);
+        if (updated != 1) throw conflict(owner, targetCardUid);
+        Integer nextOrder = db.queryForObject(
+                "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM wiki_card_anchor WHERE card_id = ?",
+                Integer.class, target.id());
+        int order = nextOrder == null ? 0 : nextOrder;
+        for (CitationView citation : anchors) {
+            String key = anchorKey(citation);
+            db.update("""
+                    INSERT IGNORE INTO wiki_card_anchor (card_id, evidence_id, media_id, sort_order, citation_json)
+                    SELECT ?, ?, m.id, ?, ? FROM media m
+                    WHERE m.owner_id = ? AND m.media_uid = ? AND m.deleted_at IS NULL
+                    """, target.id(), key, order++, encode(citation), owner, citation.mediaId());
+        }
+        return get(owner, targetCardUid);
+    }
+
+    @Transactional(readOnly = true)
+    public List<CardRelation> listRelations(String owner, String cardUid) {
+        CardRow card = find(owner, cardUid);
+        return db.query("""
+                SELECT 'OUT' AS direction, r.relation_type, c.card_uid, c.kind, c.title
+                FROM wiki_card_relation r JOIN wiki_card c ON c.id = r.target_card_id
+                WHERE r.workspace_id = ? AND r.owner_id = ? AND r.source_card_id = ?
+                UNION ALL
+                SELECT 'IN' AS direction, r.relation_type, c.card_uid, c.kind, c.title
+                FROM wiki_card_relation r JOIN wiki_card c ON c.id = r.source_card_id
+                WHERE r.workspace_id = ? AND r.owner_id = ? AND r.target_card_id = ?
+                ORDER BY direction DESC, title ASC
+                """, (rs, i) -> new CardRelation(rs.getString("direction"), rs.getString("relation_type"),
+                rs.getString("card_uid"), rs.getString("kind"), rs.getString("title")),
+                card.workspaceId(), owner, card.id(), card.workspaceId(), owner, card.id());
+    }
+
+    @Transactional
+    public List<CardRelation> addRelation(String owner, String sourceCardUid, String targetCardUid, String relationType) {
+        if (!RELATION_TYPES.contains(relationType)) throw invalid("关联类型无效");
+        if (sourceCardUid.equals(targetCardUid)) throw invalid("不能关联卡片自身");
+        CardRow source = find(owner, sourceCardUid);
+        CardRow target = find(owner, targetCardUid);
+        if (source.workspaceId() != target.workspaceId()) throw missing();
+        activeWorkspace(owner, source.workspaceUid(), true);
+        db.update("""
+                INSERT IGNORE INTO wiki_card_relation (workspace_id, owner_id, source_card_id, target_card_id, relation_type)
+                VALUES (?, ?, ?, ?, ?)
+                """, source.workspaceId(), owner, source.id(), target.id(), relationType);
+        return listRelations(owner, sourceCardUid);
+    }
+
+    @Transactional
+    public List<CardRelation> deleteRelation(String owner, String sourceCardUid, String targetCardUid, String relationType) {
+        CardRow source = find(owner, sourceCardUid);
+        CardRow target = find(owner, targetCardUid);
+        if (source.workspaceId() != target.workspaceId()) throw missing();
+        activeWorkspace(owner, source.workspaceUid(), true);
+        db.update("""
+                DELETE FROM wiki_card_relation
+                WHERE workspace_id = ? AND owner_id = ? AND source_card_id = ? AND target_card_id = ? AND relation_type = ?
+                """, source.workspaceId(), owner, source.id(), target.id(), relationType);
+        return listRelations(owner, sourceCardUid);
+    }
+
+    public List<CitationView> refreshAnchors(String owner, long workspaceId, List<CitationView> anchors) {
+        return verifier.refreshClickability(owner, workspaceId, anchors);
+    }
+
+    long cardDbId(String owner, String cardUid) {
+        return find(owner, cardUid).id();
+    }
+
+    private static String anchorKey(CitationView citation) {
+        String raw = citation.chunkUid() != null && !citation.chunkUid().isBlank()
+                ? citation.chunkUid() + ":" + citation.startMs()
+                : citation.citationId();
+        return raw.length() <= 64 ? raw : raw.substring(0, 64);
+    }
+
     long activeWorkspace(String owner, String workspace, boolean lock) {
         return db.queryForList("""
                 SELECT id FROM study_workspace WHERE owner_id = ? AND workspace_uid = ? AND archived_at IS NULL
@@ -170,4 +287,6 @@ public class StudyWikiService {
 
     public record Card(String cardId, String workspaceId, String turnId, String kind, String title, String body,
             long version, boolean manuallyEdited, String updatedAt, List<CitationView> anchors) { }
+
+    public record CardRelation(String direction, String relationType, String cardId, String kind, String title) { }
 }

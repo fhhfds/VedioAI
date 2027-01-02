@@ -303,7 +303,7 @@ function formatTime(value: string) {
   background: var(--error-soft);
   color: var(--error);
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--fs-ui);
   font-weight: 580;
 }
 
@@ -337,12 +337,12 @@ function formatTime(value: string) {
 .session-main p {
   margin: 4px 0;
   overflow-wrap: anywhere;
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
 }
 
 .session-main strong {
   margin-right: 8px;
-  font-size: 13.5px;
+  font-size: var(--fs-ui);
 }
 
 .session-current {
@@ -350,7 +350,7 @@ function formatTime(value: string) {
   border-radius: 999px;
   background: var(--amber-soft);
   color: var(--amber);
-  font-size: 11px;
+  font-size: var(--fs-micro);
   font-weight: 600;
 }
 
@@ -362,7 +362,7 @@ function formatTime(value: string) {
   border-radius: 8px;
   background: var(--panel);
   color: var(--error);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   cursor: pointer;
 }
 

@@ -464,7 +464,7 @@ function formatBytes(value: number) {
 
 .upload-header h2 {
   margin: 0;
-  font-size: 16.5px;
+  font-size: var(--fs-card-title);
   font-weight: 620;
   letter-spacing: -0.02em;
 }
@@ -518,7 +518,7 @@ function formatBytes(value: number) {
 .picker-name {
   max-width: 100%;
   overflow: hidden;
-  font-size: 13.5px;
+  font-size: var(--fs-ui);
   font-weight: 560;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -526,7 +526,7 @@ function formatBytes(value: number) {
 
 .picker-meta {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-meta);
 }
 
 .upload-folder-field {
@@ -535,7 +535,7 @@ function formatBytes(value: number) {
   justify-content: space-between;
   gap: 12px;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
 }
 
 .upload-folder-field select {
@@ -547,7 +547,7 @@ function formatBytes(value: number) {
   border-radius: 8px;
   background: var(--inset);
   color: var(--text);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
 }
 
 .upload-progress {
@@ -563,7 +563,7 @@ function formatBytes(value: number) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   font-weight: 550;
 }
 
@@ -595,7 +595,7 @@ function formatBytes(value: number) {
 
 .progress-foot {
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--fs-micro);
 }
 
 .upload-done {
@@ -605,7 +605,7 @@ function formatBytes(value: number) {
   border-radius: 9px;
   background: var(--ok-soft);
   color: var(--ok);
-  font-size: 13px;
+  font-size: var(--fs-ui);
   font-weight: 560;
 }
 

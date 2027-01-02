@@ -13,6 +13,7 @@ import com.vedioai.server.study.service.StudyAudioService.AudioView;
 import com.vedioai.server.study.service.StudyAudioService.CardVersion;
 import com.vedioai.server.study.service.StudyWikiService;
 import com.vedioai.server.study.service.StudyWikiService.Card;
+import com.vedioai.server.study.service.StudyWikiService.CardRelation;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -71,6 +72,26 @@ public class StudyWikiController {
         return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
     }
 
+    @GetMapping("/cards/{id}/relations")
+    public ResponseEntity<ApiResponse<Map<String, List<CardRelation>>>> relations(@PathVariable String id,
+            HttpServletRequest request) {
+        return reply(HttpStatus.OK, Map.of("items", wiki.listRelations(owner(), id)), request);
+    }
+
+    @PostMapping("/cards/{id}/relations")
+    public ResponseEntity<ApiResponse<Map<String, List<CardRelation>>>> addRelation(@PathVariable String id,
+            @Valid @RequestBody CardRelationInput input, HttpServletRequest request) {
+        return reply(HttpStatus.CREATED, Map.of("items", wiki.addRelation(owner(), id,
+                input.targetCardId(), input.relationType())), request);
+    }
+
+    @DeleteMapping("/cards/{id}/relations")
+    public ResponseEntity<ApiResponse<Map<String, List<CardRelation>>>> deleteRelation(@PathVariable String id,
+            @RequestParam @NotBlank String targetCardId, @RequestParam @NotBlank String relationType,
+            HttpServletRequest request) {
+        return reply(HttpStatus.OK, Map.of("items", wiki.deleteRelation(owner(), id, targetCardId, relationType)), request);
+    }
+
     @GetMapping("/workspaces/{workspace}/audio-jobs")
     public ResponseEntity<ApiResponse<Map<String, List<AudioView>>>> jobs(@PathVariable String workspace, HttpServletRequest request) {
         return reply(HttpStatus.OK, Map.of("items", audio.list(owner(), workspace)), request);
@@ -123,4 +144,6 @@ public class StudyWikiController {
             @NotBlank String voice, double speed) { }
     public record EditScript(@Min(1) long version, @NotBlank @Size(max = 3500) String script) { }
     public record Version(@Min(1) long version) { }
+    public record CardRelationInput(@NotBlank @Size(max = 64) String targetCardId,
+            @NotBlank @Size(max = 16) String relationType) { }
 }

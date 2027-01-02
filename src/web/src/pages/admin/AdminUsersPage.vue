@@ -206,7 +206,7 @@ function formatTime(value: string) {
   align-items: center;
   gap: 8px;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
 }
 
 .admin-filter select {
@@ -256,7 +256,7 @@ function formatTime(value: string) {
 .admin-user-main p {
   margin: 5px 0 0;
   overflow-wrap: anywhere;
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
 }
 
 .admin-user-title {
@@ -270,7 +270,7 @@ function formatTime(value: string) {
 .admin-role {
   padding: 2px 8px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--fs-micro);
   font-weight: 600;
 }
 
@@ -308,7 +308,7 @@ function formatTime(value: string) {
   border-radius: 8px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
@@ -334,7 +334,7 @@ function formatTime(value: string) {
   padding: 14px;
   border-top: 1px solid var(--line);
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
 }
 
 @media (max-width: 640px) {

@@ -1021,7 +1021,7 @@ onUnmounted(() => {
   border-radius: 9px;
   background: var(--panel);
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--fs-ui);
 }
 
 .empty-box {
@@ -1041,13 +1041,13 @@ onUnmounted(() => {
 
 .empty-box h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--fs-card-title);
 }
 
 .empty-box p {
   margin: 0;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--fs-ui);
 }
 
 .nar-grid {
@@ -1081,7 +1081,7 @@ onUnmounted(() => {
   height: 100%;
   place-items: center;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-ui);
 }
 
 .subtitle-overlay {
@@ -1097,7 +1097,7 @@ onUnmounted(() => {
   border-radius: 7px;
   background: rgb(10 10 14 / 80%);
   color: #fff;
-  font-size: 13px;
+  font-size: var(--fs-ui);
   backdrop-filter: blur(8px);
 }
 
@@ -1111,7 +1111,7 @@ onUnmounted(() => {
   display: block;
   margin-bottom: 8px;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   font-weight: 560;
 }
 
@@ -1135,13 +1135,13 @@ onUnmounted(() => {
 }
 
 .voice-card strong {
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   font-weight: 600;
 }
 
 .voice-card span {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-micro);
 }
 
 .voice-card.active {
@@ -1164,7 +1164,7 @@ onUnmounted(() => {
 .slider-field {
   display: grid;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-meta);
   color: var(--text-secondary);
 }
 
@@ -1199,7 +1199,7 @@ onUnmounted(() => {
 
 .script-head h2 {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--fs-body);
 }
 
 .script-meta {
@@ -1207,7 +1207,7 @@ onUnmounted(() => {
   border-radius: 6px;
   background: var(--inset);
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-meta);
 }
 
 .revision-bar {
@@ -1225,13 +1225,13 @@ onUnmounted(() => {
   border-radius: 7px;
   background: var(--panel);
   color: var(--text);
-  font-size: 12px;
+  font-size: var(--fs-meta);
 }
 
 .revision-hint {
   margin: -4px 0 0;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--fs-micro);
 }
 
 .revision-hint.warn {
@@ -1249,7 +1249,7 @@ onUnmounted(() => {
 .script-empty p {
   margin: 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-ui);
 }
 
 .script-list {
@@ -1284,7 +1284,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 4px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-micro);
 }
 
 .script-time-input {
@@ -1295,7 +1295,7 @@ onUnmounted(() => {
   border-radius: 5px;
   background: var(--panel);
   color: var(--amber);
-  font-size: 11px;
+  font-size: var(--fs-micro);
   text-align: right;
 }
 
@@ -1311,7 +1311,7 @@ onUnmounted(() => {
   border-radius: 5px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--fs-micro);
   cursor: pointer;
 }
 
@@ -1330,7 +1330,7 @@ onUnmounted(() => {
   border: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 16px;
+  font-size: var(--fs-card-title);
   line-height: 1;
   cursor: pointer;
 }
@@ -1345,7 +1345,7 @@ onUnmounted(() => {
   border: 0;
   background: transparent;
   color: var(--text);
-  font-size: 13.5px;
+  font-size: var(--fs-ui);
   line-height: 1.6;
   resize: vertical;
   outline: none;

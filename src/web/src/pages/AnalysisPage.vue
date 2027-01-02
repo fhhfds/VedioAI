@@ -1492,13 +1492,13 @@ function formatBytes(value: number) {
 
 .gate-state h2 {
   margin: 0;
-  font-size: 16px;
+  font-size: var(--fs-card-title);
 }
 
 .gate-state p {
   margin: 0;
   color: var(--text-secondary);
-  font-size: 13.5px;
+  font-size: var(--fs-ui);
 }
 
 .gate-state.error p {
@@ -1541,7 +1541,7 @@ function formatBytes(value: number) {
   border-radius: 9px;
   background: var(--panel);
   color: var(--text);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   font-weight: 580;
   cursor: pointer;
   transition: background-color 140ms ease, border-color 140ms ease;
@@ -1564,7 +1564,7 @@ function formatBytes(value: number) {
 .ws-empty {
   padding: 28px 12px;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   text-align: center;
 }
 
@@ -1607,7 +1607,7 @@ function formatBytes(value: number) {
 
 .ws-name {
   overflow: hidden;
-  font-size: 13px;
+  font-size: var(--fs-ui);
   font-weight: 580;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1625,7 +1625,7 @@ function formatBytes(value: number) {
   border-radius: 5px;
   background: var(--inset);
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: var(--fs-micro);
 }
 
 .ws-icon-btn {
@@ -1668,7 +1668,7 @@ function formatBytes(value: number) {
 .thread-loading {
   margin: 6px 8px;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--fs-micro);
 }
 
 .thread-item {
@@ -1682,7 +1682,7 @@ function formatBytes(value: number) {
   border-radius: 7px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   text-align: left;
   cursor: pointer;
   transition: background-color 130ms ease, color 130ms ease;
@@ -1732,7 +1732,7 @@ function formatBytes(value: number) {
 .thread-time {
   flex: 0 0 auto;
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: var(--fs-micro);
   white-space: nowrap;
 }
 
@@ -1799,7 +1799,7 @@ function formatBytes(value: number) {
   border-radius: 8px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   font-weight: 550;
   white-space: nowrap;
   cursor: pointer;
@@ -1837,7 +1837,7 @@ function formatBytes(value: number) {
   border-radius: 7px;
   background: var(--panel);
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   cursor: pointer;
   transition: all 140ms ease;
 }
@@ -1851,7 +1851,7 @@ function formatBytes(value: number) {
 .media-chip .chip-dur {
   flex: 0 0 auto;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-micro);
 }
 
 .media-chip:hover {
@@ -1915,7 +1915,7 @@ function formatBytes(value: number) {
 
 .chat-welcome h2 {
   margin: 0;
-  font-size: 20px;
+  font-size: var(--fs-title);
   font-weight: 630;
   letter-spacing: -0.025em;
 }
@@ -1923,7 +1923,7 @@ function formatBytes(value: number) {
 .welcome-chips {
   margin-top: 8px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-meta);
 }
 
 .prompt-grid {
@@ -1945,7 +1945,7 @@ function formatBytes(value: number) {
   border-radius: 12px;
   background: var(--panel);
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--fs-ui);
   line-height: 1.45;
   text-align: left;
   cursor: pointer;
@@ -1977,7 +1977,7 @@ function formatBytes(value: number) {
   border-radius: 13px 13px 4px 13px;
   background: var(--amber-soft);
   color: var(--text);
-  font-size: 13.5px;
+  font-size: var(--fs-ui);
   line-height: 1.6;
   white-space: pre-wrap;
 }
@@ -1989,7 +1989,7 @@ function formatBytes(value: number) {
   border-radius: 5px;
   background: var(--panel);
   color: var(--amber);
-  font-size: 11.5px;
+  font-size: var(--fs-micro);
   font-weight: 580;
 }
 
@@ -2010,7 +2010,7 @@ function formatBytes(value: number) {
   border-radius: 6px;
   background: var(--panel);
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--fs-micro);
 }
 
 .status-pill {
@@ -2021,7 +2021,7 @@ function formatBytes(value: number) {
   border-radius: 999px;
   background: var(--amber-soft);
   color: var(--amber);
-  font-size: 11px;
+  font-size: var(--fs-micro);
   font-weight: 580;
 }
 
@@ -2061,7 +2061,7 @@ function formatBytes(value: number) {
   border-radius: 7px;
   background: var(--panel);
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   cursor: pointer;
 }
 
@@ -2114,7 +2114,7 @@ function formatBytes(value: number) {
   border: 0;
   background: transparent;
   color: var(--amber);
-  font-size: 13px;
+  font-size: var(--fs-ui);
   font-weight: 600;
   cursor: pointer;
 }
@@ -2125,7 +2125,7 @@ function formatBytes(value: number) {
 
 .report-video-state {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-micro);
 }
 
 .report-running {
@@ -2134,7 +2134,7 @@ function formatBytes(value: number) {
   gap: 10px;
   padding: 6px 2px;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--fs-ui);
 }
 
 .spinner {
@@ -2162,7 +2162,7 @@ function formatBytes(value: number) {
   border-radius: 9px;
   background: var(--error-soft);
   color: var(--error);
-  font-size: 13px;
+  font-size: var(--fs-ui);
 }
 
 .report-failed p {
@@ -2172,14 +2172,14 @@ function formatBytes(value: number) {
 .retry-btn {
   min-height: 30px;
   padding: 0 11px;
-  font-size: 12px;
+  font-size: var(--fs-meta);
 }
 
 .report-summary,
 .answer-text {
   margin: 0;
   color: var(--text);
-  font-size: 13.8px;
+  font-size: var(--fs-body);
   line-height: 1.72;
   white-space: pre-wrap;
 }
@@ -2193,7 +2193,7 @@ function formatBytes(value: number) {
 .report-gaps h3 {
   margin: 0;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   font-weight: 620;
 }
 
@@ -2202,7 +2202,7 @@ function formatBytes(value: number) {
   margin: 0;
   padding-left: 18px;
   color: var(--text-secondary);
-  font-size: 13.2px;
+  font-size: var(--fs-ui);
   line-height: 1.7;
 }
 
@@ -2221,7 +2221,7 @@ function formatBytes(value: number) {
   border-radius: 9px;
   background: var(--inset);
   color: var(--text-secondary);
-  font-size: 12.8px;
+  font-size: var(--fs-meta);
   line-height: 1.6;
   text-align: left;
   cursor: pointer;
@@ -2240,7 +2240,7 @@ function formatBytes(value: number) {
   border-radius: 5px;
   background: var(--amber-soft);
   color: var(--amber);
-  font-size: 11px;
+  font-size: var(--fs-micro);
   font-weight: 600;
 }
 
@@ -2290,7 +2290,7 @@ function formatBytes(value: number) {
   border: 0;
   background: transparent;
   color: var(--text);
-  font-size: 13.8px;
+  font-size: var(--fs-body);
   line-height: 1.55;
   resize: none;
   outline: none;
@@ -2321,7 +2321,7 @@ function formatBytes(value: number) {
 .send-btn {
   min-height: 32px;
   padding: 0 15px;
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
 }
 
 /* ======================== Right Video Monitor Pane ======================== */
@@ -2348,7 +2348,7 @@ function formatBytes(value: number) {
 
 .right-title {
   overflow: hidden;
-  font-size: 13px;
+  font-size: var(--fs-ui);
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2357,7 +2357,7 @@ function formatBytes(value: number) {
 .right-dur {
   flex: 0 0 auto;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--fs-micro);
 }
 
 .right-body {
@@ -2389,7 +2389,7 @@ function formatBytes(value: number) {
   aspect-ratio: 16 / 9;
   place-items: center;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
 }
 
 .right-media-section {
@@ -2402,7 +2402,7 @@ function formatBytes(value: number) {
   align-items: center;
   justify-content: space-between;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   font-weight: 600;
 }
 
@@ -2412,7 +2412,7 @@ function formatBytes(value: number) {
   border-radius: 5px;
   background: transparent;
   color: var(--amber);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   cursor: pointer;
 }
 
@@ -2439,7 +2439,7 @@ function formatBytes(value: number) {
   border-radius: 9px;
   background: var(--panel);
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   text-align: left;
   cursor: pointer;
   transition: all 140ms ease;
@@ -2466,7 +2466,7 @@ function formatBytes(value: number) {
 .right-media-meta {
   flex: 0 0 auto;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-micro);
 }
 
 /* ======================== Workspace Create/Edit Modal ======================== */
@@ -2501,7 +2501,7 @@ function formatBytes(value: number) {
 
 .ws-modal-head h2 {
   margin: 0;
-  font-size: 16.5px;
+  font-size: var(--fs-card-title);
   font-weight: 620;
 }
 
@@ -2518,7 +2518,7 @@ function formatBytes(value: number) {
 
 .ws-modal-field label {
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   font-weight: 550;
 }
 
@@ -2530,7 +2530,7 @@ function formatBytes(value: number) {
   border-radius: 9px;
   background: var(--inset);
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--fs-ui);
 }
 
 .ws-modal-field input:focus,
@@ -2559,7 +2559,7 @@ function formatBytes(value: number) {
 .picker-count {
   flex: 0 0 auto;
   color: var(--amber);
-  font-size: 12px;
+  font-size: var(--fs-meta);
   font-weight: 600;
 }
 
@@ -2586,7 +2586,7 @@ function formatBytes(value: number) {
   border-radius: 8px;
   background: var(--panel);
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--fs-ui);
   text-align: left;
   cursor: pointer;
   transition: all 130ms ease;
@@ -2629,13 +2629,13 @@ function formatBytes(value: number) {
 .picker-row-meta {
   flex: 0 0 auto;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--fs-micro);
 }
 
 .picker-empty {
   padding: 20px;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
   text-align: center;
 }
 
